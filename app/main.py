@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
+
+import httpx
 
 from app.config import ConfigurationError, load_settings
 from app.database import Database
@@ -33,10 +36,25 @@ from app.youtube.service import YouTubeService
 from app.youtube.tools import OpenChannelTool, LatestTool, PlaylistsTool, PlayTool
 
 
+def _log_ollama_status(settings, logger) -> None:
+    """Probe the configured endpoint without starting Ollama or downloading models."""
+    try:
+        with httpx.Client(timeout=1.0, trust_env=False) as client:
+            response = client.get(settings.ollama_base_url.rstrip("/") + "/api/tags")
+            response.raise_for_status()
+            body = response.json()
+        models = [item.get("name") for item in body.get("models", []) if isinstance(item, dict)] if isinstance(body, dict) else []
+        models = [name for name in models if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", name)][:30]
+        logger.info("Ollama reachable=yes models=%s", ",".join(models) or "none")
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        logger.info("Ollama reachable=no models=unknown")
+
+
 def main() -> int:
     logger = configure_logging()
     try:
         settings = load_settings()
+        _log_ollama_status(settings, logger)
         Database(settings.database_url)
         llm_provider = create_llm_provider(settings)
     except ConfigurationError as exc:
