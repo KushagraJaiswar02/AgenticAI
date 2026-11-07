@@ -16,3 +16,8 @@
 - Non-browser tool continuations remain pinned to their original provider even after a recoverable daily-quota error; failover remains report-only.
 
 - The cause of the reported Groq 400 is unconfirmed: the original provider error details and request shape were not available in this workspace. New 400 diagnostics log request structure, not message text or tool arguments.
+
+- Observed provider responses include a daily-quota 429 with a retry delay, a rate-limit 429 without a retry delay, and a Groq 400 after failover. These are observations, not fixed free-tier quotas; provider behavior and availability can change.
+- Native tool continuations are pinned to their owning provider. General mid-turn cross-provider restart remains unimplemented because replay must preserve tool results without repeating side effects.
+- Request counters record provider adapter calls and the explicit Ollama model fallback, not transparent retries inside external SDKs.
+- Chromium regression is currently blocked by `test_research_blocks_intermediate_redirect_and_recovers`: the later explicit navigation returned `failed` in the full suite and a single isolated diagnostic run. The root cause is unconfirmed; browser files were not modified. See REPORT.md.
