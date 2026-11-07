@@ -412,3 +412,16 @@ def test_query_next_page_preserves_filter():
     assert result.data['total_matches'] == 12
     assert [item['id'] for item in result.data['playlists']] == ['PL010', 'PL011']
     assert service.playlists.call_count == 1
+
+
+@pytest.mark.parametrize('tool_type', [LatestTool, PlaylistsTool])
+def test_explicit_channel_read_only_does_not_launch(tool_type):
+    state = YouTubeState()
+    service = Mock()
+    service.resolve.return_value = {'channel_id': CID, 'title': 'Channel', 'uploads': PID}
+    service.latest.return_value = {'video_id': VID, 'title': 'Video'}
+    service.playlists.return_value = ([], None)
+    with patch('app.youtube.launcher.launch') as launch_mock:
+        assert tool_type(service, state).call({'channel': '@example'}).success
+        launch_mock.assert_not_called()
+    service.resolve.assert_called_once_with('@example')

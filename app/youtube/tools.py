@@ -36,14 +36,19 @@ class BaseYouTubeTool(Tool):
         return ToolExecutionResult(False, {"status": error.code}, error=str(error))
 
     def current(self, channel):
-        if channel != "current" or not self.state.current():
-            raise YouTubeError("missing_context", "Which channel do you mean? Open the channel first.")
+        if channel != "current":
+            result = self.service.resolve(channel.strip())
+            if "candidates" in result:
+                raise YouTubeError("ambiguous_channel", "Multiple channels match. Please specify a handle or channel ID.")
+            self.state.set_channel(result["channel_id"], result["title"], result["uploads"])
+        elif not self.state.current():
+            raise YouTubeError("missing_context", "Which channel do you mean? Specify a channel first.")
         self.state.touch()
 
 
 class LatestTool(BaseYouTubeTool):
     name = "youtube_channel_latest_video"
-    description = "Get metadata for the current channel's latest upload, including Shorts. Use for latest video details, not its content or transcript."
+    description = "Get metadata for the current channel's latest upload, including Shorts. Use for latest video details, not its content or transcript. Example: their latest video -> no arguments."
     input_model = CurrentInput
 
     def execute(self, arguments):
@@ -59,7 +64,7 @@ class LatestTool(BaseYouTubeTool):
 
 class PlaylistsTool(BaseYouTubeTool):
     name = "youtube_list_playlists"
-    description = "List the current channel playlists. To find a playlist by name, call once with query; do not page repeatedly. Use next_page only when the user asks for more matches. Do not play a playlist."
+    description = "List the current channel playlists. To find a playlist by name, call once with query; do not page repeatedly. Use next_page only when the user asks for more matches. Do not play a playlist. Example: playlist for Mortuary Assistant -> query Mortuary Assistant."
     input_model = PlaylistInput
 
     def execute(self, arguments):
@@ -108,7 +113,7 @@ def _open(url, open_in, *, tool_name, video=False):
 
 class OpenChannelTool(BaseYouTubeTool):
     name = "youtube_open_channel"
-    description = "Open a YouTube channel: provide exactly one of handle_or_name, channel_id, or candidate_ref. After an ambiguous channel result, ask which candidate and call youtube_open_channel again with candidate_ref (e.g. 1 or second one), never youtube_play. Set open_in to brave only if the user explicitly requests Brave or the browser; otherwise omit open_in. Do not use web search."
+    description = "Open a YouTube channel: provide exactly one of handle_or_name, channel_id, or candidate_ref. After an ambiguous channel result, ask which candidate and call youtube_open_channel again with candidate_ref (e.g. 1 or second one), never youtube_play. Set open_in to brave only if the user explicitly requests Brave or the browser; otherwise omit open_in. Do not use web search. Example: open xyz channel -> handle_or_name xyz."
     input_model = ChannelInput
     risk_level = RiskLevel.LOW
 
@@ -148,7 +153,7 @@ class OpenChannelTool(BaseYouTubeTool):
 
 class PlayTool(BaseYouTubeTool):
     name = "youtube_play"
-    description = "Open a video or playlist using kind=video or kind=playlist and ref (ID, latest, or a one-based listing position). Set open_in to brave only if the user explicitly asks for Brave or the browser; otherwise omit open_in. Ask if ambiguous; do not promise playback control."
+    description = "Open a video or playlist using kind=video or kind=playlist and ref (ID, latest, or a one-based listing position). Set open_in to brave only if the user explicitly asks for Brave or the browser; otherwise omit open_in. Ask if ambiguous; do not promise playback control. Example: play the second playlist -> kind playlist, ref 2."
     input_model = PlayInput
     risk_level = RiskLevel.LOW
 
