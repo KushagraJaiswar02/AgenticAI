@@ -95,6 +95,7 @@ class Orchestrator:
             active_browser_request.reset(token)
 
     def _process(self, user_message: str, *, images: list[str] | None = None) -> str:
+        self._state.youtube.turn += 1
         normalized = normalize_input(user_message)
         if not normalized:
             raise ApplicationError("Message must not be empty")
@@ -141,9 +142,10 @@ class Orchestrator:
             if response.tool_call is None:
                 return self._record_response(normalized, response.text)
 
-            response = self._continue_tool_calls(
-                response, normalized, request_id, images=images, conversation=conversation, events=events,
-            )
+            with youtube_request_budget():
+                response = self._continue_tool_calls(
+                    response, normalized, request_id, images=images, conversation=conversation, events=events,
+                )
             self._state.record_turn(normalized, response, tool_events=events)
             return response
         except ApplicationError:
@@ -768,6 +770,8 @@ class Orchestrator:
     @staticmethod
     def _tool_result_payload(tool_result: ToolExecutionResult) -> dict:
         payload = dict(tool_result.data or {})
+        if tool_result.tool_name in {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"} and not tool_result.success:
+            payload.update({"success": False, "error": tool_result.error})
         if tool_result.tool_name not in {
             "create_file", "read_file", "write_file", "list_directory", "change_directory",
             "search_files", "create_directory", "copy_file", "move_file", "rename_file", "delete_file",

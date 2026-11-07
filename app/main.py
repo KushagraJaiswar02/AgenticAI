@@ -29,6 +29,8 @@ from app.browser_context import BrowserContext
 from app.browser_tools import create_browser_tools
 from app.youtube_tools import create_youtube_tools
 from app.session import ConversationState
+from app.youtube.service import YouTubeService
+from app.youtube.tools import OpenChannelTool, LatestTool, PlaylistsTool, PlayTool
 
 
 def main() -> int:
@@ -47,6 +49,9 @@ def main() -> int:
     boundary = FilesystemBoundary(list(settings.filesystem_allowed_roots))
     filesystem_context = FilesystemContext.create(settings.jarvis_workspace, boundary, settings.project_root)
     browser_context = BrowserContext()
+    state = ConversationState(filesystem_context=filesystem_context, browser_context=browser_context)
+    youtube_tools = create_youtube_tools(None if settings.offline_mode else settings.youtube_data_api_key)
+    youtube_service = YouTubeService(youtube_tools[0].api)
     tool_registry = ToolRegistry(
         [
             WeatherTool(),
@@ -57,10 +62,13 @@ def main() -> int:
             OpenApplicationTool(),
             *create_filesystem_tools(boundary, filesystem_context),
             *create_browser_tools(browser_context),
-            *create_youtube_tools(None if settings.offline_mode else settings.youtube_data_api_key),
+            *youtube_tools,
+            OpenChannelTool(youtube_service, state.youtube),
+            LatestTool(youtube_service, state.youtube),
+            PlaylistsTool(youtube_service, state.youtube),
+            PlayTool(youtube_service, state.youtube),
         ]
     )
-    state = ConversationState(filesystem_context=filesystem_context, browser_context=browser_context)
     orchestrator = Orchestrator(
         llm_provider, tool_registry=tool_registry, logger=logger,
         confirmation_callback=lambda prompt: input(f"JARVIS: {prompt}\n> "),

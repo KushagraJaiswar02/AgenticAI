@@ -10,13 +10,15 @@ from typing import Any
 from app.browser_security import BROWSER_TOOL_NAMES
 from app.youtube_identity import YOUTUBE_TOOLS
 
+YOUTUBE_AUDIT_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}
+
 class AuditLogger:
     def __init__(self, logger: logging.Logger | None = None) -> None:
         self._logger = logger or logging.getLogger("jarvis.audit")
         self.records: list[dict[str, Any]] = []
 
     def record(self, **record: Any) -> None:
-        if record.get("tool_name") in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS and "arguments" in record:
+        if record.get("tool_name") in BROWSER_TOOL_NAMES | YOUTUBE_AUDIT_TOOLS and "arguments" in record:
             record["arguments"] = "[REDACTED]"
         safe = {key: self._sanitize(value, key) for key, value in record.items()}
         safe.setdefault("timestamp", datetime.now(timezone.utc).isoformat())

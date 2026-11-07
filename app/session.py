@@ -15,6 +15,9 @@ from app.browser_security import BROWSER_TOOL_NAMES
 from app.llm import ConversationMessage, ToolCall
 from app.path_resolver import PathResolver
 from app.youtube_identity import YOUTUBE_TOOLS
+from app.youtube.state import YouTubeState
+
+YOUTUBE_SESSION_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}
 
 
 @dataclass
@@ -28,6 +31,7 @@ class PendingConfirmation:
 class ConversationState:
     filesystem_context: FilesystemContext | None = None
     browser_context: BrowserContext | None = None
+    youtube: YouTubeState = field(default_factory=YouTubeState)
     history: list[tuple[str, str]] = field(default_factory=list)
     message_history: list[ConversationMessage] = field(default_factory=list)
     pending_tool_events: list[ConversationMessage] = field(default_factory=list)
@@ -40,7 +44,7 @@ class ConversationState:
                for event in events if event.content.startswith("TOOL_CALL ")):
             user_message = "[Browser request omitted from history]"
             assistant_message = "[Browser response omitted from history]"
-        if any(event.content.split(" ", 2)[1] in YOUTUBE_TOOLS
+        if any(event.content.split(" ", 2)[1] in YOUTUBE_SESSION_TOOLS
                for event in events if event.content.startswith("TOOL_CALL ")):
             user_message = "[YouTube request omitted from history]"
             assistant_message = "[YouTube response omitted from history]"
@@ -55,13 +59,13 @@ class ConversationState:
 
     def record_tool_call(self, tool_name: str, arguments: dict[str, Any], *, events: list[ConversationMessage] | None = None) -> None:
         target = self.pending_tool_events if events is None else events
-        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS:
+        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_SESSION_TOOLS:
             arguments = {"redacted": True}
         target.append(ConversationMessage("assistant", f"TOOL_CALL {tool_name} {json.dumps(arguments, sort_keys=True, default=str)}"))
 
     def record_tool_result(self, tool_name: str, result: dict[str, Any], *, events: list[ConversationMessage] | None = None) -> None:
         target = self.pending_tool_events if events is None else events
-        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS:
+        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_SESSION_TOOLS:
             data = result.get("result")
             data = data if isinstance(data, dict) else result
             result = {key: data[key] for key in ("status", "http_status") if key in data}
