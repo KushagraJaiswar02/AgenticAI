@@ -109,16 +109,23 @@ def test_plain_name_search_cost_and_ambiguity(caplog):
     import httpx
     from app.youtube_api import YouTubeAPI
     def handler(request):
-        assert request.url.path.endswith('/search')
-        assert request.url.params['type'] == 'channel'
+        if request.url.path.endswith('/search'):
+            assert request.url.params['type'] == 'channel'
+            return httpx.Response(200, json={'items': [
+                {'snippet': {'channelId': CID, 'title': 'One'}},
+                {'snippet': {'channelId': 'UC' + 'b' * 22, 'title': 'Two'}}]})
+        assert request.url.path.endswith('/channels')
         return httpx.Response(200, json={'items': [
-            {'snippet': {'channelId': CID, 'title': 'One'}},
-            {'snippet': {'channelId': 'UC' + 'b' * 22, 'title': 'Two'}}]})
+            {'id': CID, 'snippet': {'title': 'One', 'customUrl': '@one'}, 'statistics': {'subscriberCount': '123'}},
+            {'id': 'UC' + 'b' * 22, 'snippet': {'title': 'Two'}, 'statistics': {}}]})
     service = YouTubeService(YouTubeAPI('test-key', transport=httpx.MockTransport(handler)))
     with caplog.at_level('INFO', logger='jarvis.youtube'):
         result = service.resolve('Some channel')
     assert len(result['candidates']) == 2
     assert 'estimated quota units: 100' in caplog.text
+    assert 'estimated quota units: 1' in caplog.text
+    assert result['candidates'][0]['handle'] == '@one'
+    assert result['candidates'][0]['subscribers'] == 123
     assert 'test-key' not in caplog.text
 
 
@@ -202,3 +209,92 @@ def test_missing_and_empty_resources_and_launch_errors():
         assert not _open(video_url(VID), 'app').success
     service.first_video.side_effect = YouTubeError('no_videos', 'Playlist has no videos')
     assert 'no videos' in PlayTool(service, state).call({'target': 'playlist', 'ref': PID}).error
+
+
+def test_handle_first_and_missing_handle_search_fallback(caplog):
+    import httpx
+    from app.youtube_api import YouTubeAPI
+    from app.youtube.service import YouTubeService
+    seen = []
+    def handler(request):
+        seen.append((request.url.path.split('/')[-1], dict(request.url.params)))
+        if request.url.params.get('forHandle') == '@found':
+            return httpx.Response(200, json={'items': [{'id': CID, 'snippet': {'title': 'Found'}, 'contentDetails': {'relatedPlaylists': {'uploads': PID}}}]})
+        if request.url.params.get('forHandle'):
+            return httpx.Response(200, json={'items': []})
+        if request.url.path.endswith('/search'):
+            return httpx.Response(200, json={'items': [{'snippet': {'channelId': CID}}]})
+        return httpx.Response(200, json={'items': [{'id': CID, 'snippet': {'title': 'Found'}, 'contentDetails': {'relatedPlaylists': {'uploads': PID}}}]})
+    service = YouTubeService(YouTubeAPI('key', transport=httpx.MockTransport(handler)))
+    with caplog.at_level('INFO', logger='jarvis.youtube'):
+        assert service.resolve('found')['channel_id'] == CID
+    assert [name for name, _ in seen] == ['channels']
+    assert 'estimated quota units: 1' in caplog.text
+    seen.clear()
+    assert service.resolve('missing')['channel_id'] == CID
+    assert [name for name, _ in seen] == ['channels', 'search', 'channels']
+
+
+@pytest.mark.parametrize(('ref', 'index'), [('1st one', 0), ('the second one', 1), (2, 1)])
+def test_channel_candidate_followup(ref, index):
+    from app.tools import ToolExecutionResult
+    state, service = setup()
+    second = 'UC' + 'b' * 22
+    candidates = [{'channel_id': CID, 'title': 'First', 'handle': '@first'}, {'channel_id': second, 'title': 'Second', 'handle': '@second'}]
+    service.resolve.side_effect = [{'candidates': candidates, 'message': 'Choose'}, {'channel_id': candidates[index]['channel_id'], 'title': 'chosen', 'uploads': PID}]
+    tool = OpenChannelTool(service, state)
+    assert tool.call({'handle_or_name': 'some channel'}).success
+    with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened'})):
+        assert tool.call({'candidate_ref': ref}).success
+    assert service.resolve.call_args.args == (candidates[index]['channel_id'],)
+    assert not state.last_channel_candidates
+
+
+def test_channel_candidate_expired_out_of_range_and_id():
+    from app.tools import ToolExecutionResult
+    state, service = setup()
+    state.last_channel_candidates = [(CID, 'First', '@first')]
+    tool = OpenChannelTool(service, state)
+    assert 'out of range' in tool.call({'candidate_ref': '2'}).error
+    state.turn = 11
+    assert 'stale' in tool.call({'candidate_ref': '1'}).error
+    service.resolve.return_value = {'channel_id': CID, 'title': 'Channel', 'uploads': PID}
+    with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened'})):
+        assert tool.call({'channel_id': CID}).success
+    service.resolve.assert_called_once_with(CID)
+
+
+def test_candidate_followup_context_and_completed_result_on_provider_failure():
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse, ToolCall
+    from app.orchestrator import Orchestrator
+    from app.session import ConversationState
+    from app.tools import ToolRegistry
+    state = ConversationState()
+    service = Mock()
+    service.resolve.return_value = {'candidates': [
+        {'number': 1, 'channel_id': CID, 'title': 'First', 'handle': '@first', 'subscribers': 42},
+        {'number': 2, 'channel_id': 'UC'+'b'*22, 'title': 'Second', 'handle': None, 'subscribers': None}], 'message': 'Choose'}
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_open_channel', {'handle_or_name': 'channel name'}))])
+    agent = Orchestrator(provider, ToolRegistry([OpenChannelTool(service, state.youtube)]), state=state)
+    output = agent.process('open channel name')
+    assert 'First' in output and '@first' in output and '42' in output and 'Second' in output
+    provider._responses.append(LLMResponse(text='Please choose'))
+    agent.process('1st one')
+    assert any('candidate_ref' in item.content for item in provider.calls[-1].conversation)
+
+
+def test_validation_logging_fields_without_values(caplog):
+    import logging
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse, ToolCall
+    from app.orchestrator import Orchestrator
+    from app.tools import ToolRegistry
+    state, service = setup()
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_open_channel', {'channel_id': 'private_invalid_value', 'target': 'secret_destination'})), LLMResponse(text='Corrected')])
+    agent = Orchestrator(provider, ToolRegistry([OpenChannelTool(service, state)]))
+    with caplog.at_level(logging.WARNING):
+        agent.process('open a channel')
+    assert 'Tool schema validation failed tool=youtube_open_channel' in caplog.text
+    assert 'channel_id' in caplog.text and 'target' in caplog.text
+    assert 'private_invalid_value' not in caplog.text and 'secret_destination' not in caplog.text

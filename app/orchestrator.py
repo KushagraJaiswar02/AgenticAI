@@ -40,7 +40,7 @@ from app.youtube_evidence import (
     EVIDENCE_INSTRUCTION, TranscriptIssue, YouTubeEvidence, evidence_message, ingest_transcript, render_evidence_answer,
 )
 from app.youtube_identity import YOUTUBE_TOOLS
-from app.youtube_tools import YouTubeRequest, parse_youtube_request, render_youtube_result, transcript_format
+from app.youtube_tools import YouTubeRequest, _display, parse_youtube_request, render_youtube_result, transcript_format
 
 
 MAX_TOOL_STEPS = 8
@@ -104,6 +104,9 @@ class Orchestrator:
         request_id = str(uuid.uuid4())
         events: list[ConversationMessage] = []
         conversation = self._state.recent_messages()
+        youtube = self._state.youtube
+        if youtube.last_channel_candidates and youtube.turn - youtube.candidates_updated_at <= 10:
+            conversation.append(ConversationMessage("assistant", "A numbered YouTube channel candidate list is awaiting a choice. If the user selects a candidate, call youtube_open_channel with candidate_ref; do not use youtube_play."))
         try:
             if YOUTUBE_TOOLS <= set(self._tool_registry.list()):
                 youtube = parse_youtube_request(user_message)
@@ -437,6 +440,19 @@ class Orchestrator:
                     if not self._is_schema_validation_error(exc):
                         raise
                     payload = self._validation_error_payload(tool_call, exc)
+                    cause = exc if isinstance(exc, ValidationError) else exc.__cause__
+                    known_fields = set(payload.get("expected_schema", {}).get("properties", {}))
+                    safe_messages = {"missing": "Field required", "extra_forbidden": "Extra inputs are not permitted",
+                                     "string_type": "Input should be a valid string", "int_type": "Input should be a valid integer",
+                                     "literal_error": "Input should match an allowed value", "string_pattern_mismatch": "Input should match the required pattern",
+                                     "string_too_short": "String is too short", "string_too_long": "String is too long"}
+                    issues = []
+                    if isinstance(cause, ValidationError):
+                        for item in cause.errors(include_input=False, include_url=False, include_context=False):
+                            field = str(item.get("loc", ("<root>",))[0]) if item.get("loc") else "<root>"
+                            field = field if field in known_fields else "<other>"
+                            issues.append({"field": field, "message": safe_messages.get(item.get("type"), "Invalid value")})
+                    self._logger.warning("Tool schema validation failed tool=%s issues=%s", tool_call.name, issues)
                     self._state.record_tool_result(tool_call.name, payload, events=events)
                     if validation_retries >= 2:
                         return self._tool_failure_message(tool_call.name, str(exc))
@@ -661,6 +677,18 @@ class Orchestrator:
                     return stop_after_result
                 if last_result is None:
                     raise
+                if last_result.tool_name in {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}:
+                    data = last_result.data or {}
+                    if last_result.tool_name == "youtube_open_channel" and isinstance(data.get("candidates"), list):
+                        choices = []
+                        for candidate in data["candidates"][:10]:
+                            clean = lambda value: _display(value or "", 120)
+                            choices.append(f"{candidate.get('number', len(choices) + 1)}. {clean(candidate.get('title'))} ({clean(candidate.get('handle')) or clean(candidate.get('channel_id'))}; subscribers: {candidate.get('subscribers') if candidate.get('subscribers') is not None else 'unknown'})")
+                        return "The provider could not finish the response. Choose a channel:\n" + "\n".join(choices)
+                    return f"The provider could not finish the response. Tool result: {json.dumps(data, ensure_ascii=True)[:4000]}"
+                if last_result.tool_name not in BROWSER_TOOL_NAMES and last_result.data is not None:
+                    safe_result = self._tool_registry.audit_logger._sanitize(last_result.data)
+                    return f"The provider could not finish the response. Tool result: {json.dumps(safe_result, ensure_ascii=True, default=str)[:4000]}"
                 if isinstance(exc, ProviderUnavailableError) and any(item.category != "unknown" for item in exc.failures):
                     return f"The {last_result.tool_name} tool completed. {exc}"
                 return f"The {last_result.tool_name} tool completed, but the provider could not finish the response."
