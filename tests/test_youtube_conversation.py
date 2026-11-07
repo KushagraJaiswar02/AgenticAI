@@ -145,3 +145,60 @@ def test_pagination_shows_ten_and_replaces_visible_indexes():
     assert second.data['playlists'][0]['id'] == 'PL010'
     assert state.last_playlists[0][0] == 'PL010'
     assert len(second.data['playlists']) == 10
+
+
+def test_full_registry_native_youtube_call_and_browser_proposal(tmp_path):
+    from app.browser_context import BrowserContext
+    from app.browser_tools import create_browser_tools
+    from app.fake_provider import FakeLLMProvider
+    from app.filesystem_context import FilesystemContext
+    from app.filesystem_security import FilesystemBoundary
+    from app.filesystem_tools import create_filesystem_tools
+    from app.llm import LLMResponse, ToolCall
+    from app.orchestrator import Orchestrator
+    from app.session import ConversationState
+    from app.tools import (ToolRegistry, ToolExecutionResult, WeatherTool, TimeTool, DateTool,
+                           CalculatorTool, SystemInfoTool, OpenApplicationTool)
+    from app.youtube_tools import create_youtube_tools
+    boundary = FilesystemBoundary([str(tmp_path)])
+    fs = FilesystemContext.create(str(tmp_path), boundary, str(tmp_path))
+    browser = BrowserContext()
+    state = ConversationState(filesystem_context=fs, browser_context=browser)
+    service = Mock()
+    service.resolve.return_value = {'channel_id': CID, 'title': 'Channel', 'uploads': PID}
+    registry = ToolRegistry([WeatherTool(), TimeTool(), DateTool(), CalculatorTool(), SystemInfoTool(), OpenApplicationTool(),
+                             *create_filesystem_tools(boundary, fs), *create_browser_tools(browser), *create_youtube_tools(None),
+                             OpenChannelTool(service, state.youtube), LatestTool(service, state.youtube),
+                             PlaylistsTool(service, state.youtube), PlayTool(service, state.youtube)])
+    descriptions = {item.name: item.description for item in registry.definitions()}
+    assert all(descriptions[name] for name in ('youtube_open_channel', 'youtube_channel_latest_video', 'youtube_list_playlists', 'youtube_play'))
+    assert {'open_browser', 'search_web', 'open_url'} <= set(descriptions)
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_open_channel', {'handle_or_name': '@channel'})), LLMResponse(text='Opened')])
+    with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened'})):
+        assert Orchestrator(provider, registry, state=state).process('open xyz channel') == 'Opened'
+    assert not any(item['tool_name'] in {'search_web', 'open_browser', 'open_url', 'browser_research'} for item in registry.audit_logger.records)
+    # Characterize the unavoidable limitation: a provider can choose a browser tool.
+    registry.audit_logger.records.clear()
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('open_browser', {})), LLMResponse(text='Opened')])
+    with patch.object(browser, 'open_browser', return_value={'status': 'opened', 'browser': 'brave'}):
+        Orchestrator(provider, registry, state=state).process('open xyz channel')
+    assert any(item.get('tool_name') == 'open_browser' for item in registry.audit_logger.records)
+
+
+def test_missing_and_empty_resources_and_launch_errors():
+    from app.youtube_api import YouTubeError
+    from app.youtube.tools import _open
+    state, service = setup()
+    service.latest.side_effect = YouTubeError('quota_exhausted', 'YouTube API quota exhausted')
+    result = LatestTool(service, state).call({})
+    assert not result.success and 'quota' in result.error
+    service.playlists.return_value = ([], None)
+    assert 'no playlists' in PlaylistsTool(service, state).call({}).data['message'].lower()
+    service.resolve.side_effect = YouTubeError('not_found', 'Channel not found')
+    assert 'not found' in OpenChannelTool(service, state).call({'handle_or_name': '@missing'}).error
+    with patch('app.youtube.launcher.os.path.isfile', return_value=False):
+        assert 'Chrome' in _open(video_url(VID), 'app').error
+    with patch('app.youtube.launcher.os.path.isfile', return_value=True), patch('app.youtube.launcher.subprocess.Popen', side_effect=OSError('failed')):
+        assert not _open(video_url(VID), 'app').success
+    service.first_video.side_effect = YouTubeError('no_videos', 'Playlist has no videos')
+    assert 'no videos' in PlayTool(service, state).call({'target': 'playlist', 'ref': PID}).error
