@@ -332,6 +332,7 @@ class Orchestrator:
     ) -> str:
         last_result: ToolExecutionResult | None = None
         validation_retries = 0
+        tool_call_counts: dict[str, int] = {}
         completed_calls: dict[str, tuple[str, dict]] = {}
         completed_actions: set[str] = set()
         observations: list[dict] = []
@@ -408,6 +409,12 @@ class Orchestrator:
                     return "I stopped because the proposed action was outside the browser research scope."
             fingerprint = json.dumps([original.name, original.arguments], sort_keys=True)
             cached = completed_calls.get(original.call_id) if original.call_id else None
+            if cached is None:
+                tool_call_counts[original.name] = tool_call_counts.get(original.name, 0) + 1
+                if tool_call_counts[original.name] > 3:
+                    link_correction = {"success": False, "status": "tool_call_limit", "message": "This tool has already been called three times this turn. Answer with the results already available; do not call it again."}
+                    self._state.record_tool_call(original.name, original.arguments, events=events)
+                    self._state.record_tool_result(original.name, link_correction, events=events)
             if link_correction is not None and cached is None:
                 payload = link_correction
                 if original.call_id:
@@ -685,10 +692,10 @@ class Orchestrator:
                             clean = lambda value: _display(value or "", 120)
                             choices.append(f"{candidate.get('number', len(choices) + 1)}. {clean(candidate.get('title'))} ({clean(candidate.get('handle')) or clean(candidate.get('channel_id'))}; subscribers: {candidate.get('subscribers') if candidate.get('subscribers') is not None else 'unknown'})")
                         return "The provider could not finish the response. Choose a channel:\n" + "\n".join(choices)
-                    return f"The provider could not finish the response. Tool result: {json.dumps(data, ensure_ascii=True)[:4000]}"
+                    return "The provider could not finish the response.\n" + self._plain_tool_result(data)
                 if last_result.tool_name not in BROWSER_TOOL_NAMES and last_result.data is not None:
                     safe_result = self._tool_registry.audit_logger._sanitize(last_result.data)
-                    return f"The provider could not finish the response. Tool result: {json.dumps(safe_result, ensure_ascii=True, default=str)[:4000]}"
+                    return "The provider could not finish the response.\n" + self._plain_tool_result(safe_result)
                 if isinstance(exc, ProviderUnavailableError) and any(item.category != "unknown" for item in exc.failures):
                     return f"The {last_result.tool_name} tool completed. {exc}"
                 return f"The {last_result.tool_name} tool completed, but the provider could not finish the response."
@@ -779,8 +786,23 @@ class Orchestrator:
                     unexpected_keys.append(key)
         missing_keys.sort()
         unexpected_keys.sort()
+        issues = []
+        tool = self._tool_registry.get(tool_call.name)
+        raw_schema = tool.input_model.model_json_schema() if tool and tool.input_model else {}
+        properties = raw_schema.get("properties", {})
+        if isinstance(cause, ValidationError):
+            for item in cause.errors(include_url=False):
+                field = str(item.get("loc", ("<root>",))[0]) if item.get("loc") else "<root>"
+                schema = properties.get(field, {})
+                choices = schema.get("enum", [])
+                for option in schema.get("anyOf", []):
+                    choices += option.get("enum", [])
+                expected = "allowed values: " + ", ".join(str(v) for v in choices) if choices else "expected type: " + str(expected_schema.get("properties", {}).get(field, {}).get("type", "unknown"))
+                value = tool_call.arguments.get(field)
+                received_type = type(value).__name__ if field in tool_call.arguments else "missing"
+                issues.append({"field": field, "expected": expected, "received_type": received_type})
         message = (
-            "Tool argument validation failed. "
+            "Tool argument validation failed. " + "; ".join(f"{issue['field']}: {issue['expected']}; received type: {issue['received_type']}" for issue in issues) + ". "
             f"Missing keys: {', '.join(missing_keys) or 'none'}. "
             f"Unexpected keys: {', '.join(unexpected_keys) or 'none'}. "
             f"Expected schema: {expected_schema}"
@@ -793,6 +815,7 @@ class Orchestrator:
             "missing_keys": missing_keys,
             "unexpected_keys": unexpected_keys,
             "expected_schema": expected_schema,
+            "issues": issues,
         }
 
     @staticmethod
@@ -885,6 +908,18 @@ class Orchestrator:
         if error:
             return f"I couldn't complete the {tool_name} request: {error}"
         return f"I couldn't complete the {tool_name} request right now."
+
+    @staticmethod
+    def _plain_tool_result(data: dict) -> str:
+        lines = []
+        for key, value in data.items():
+            if key == "playlists" and isinstance(value, list):
+                for item in value[:10]:
+                    if isinstance(item, dict):
+                        lines.append(f"{item.get('number', len(lines) + 1)}. {_display(item.get('title') or 'Untitled', 160)}")
+            elif isinstance(value, (str, int, float, bool)):
+                lines.append(f"{key.replace('_', ' ').capitalize()}: {_display(value, 400)}")
+        return "\n".join(lines)[:4000] or "The tool returned no displayable details."
 
     def _tool_success_summary(self, tool_result: ToolExecutionResult) -> str:
         if tool_result.data is None:

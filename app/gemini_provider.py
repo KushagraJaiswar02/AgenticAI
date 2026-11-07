@@ -157,6 +157,9 @@ class GeminiProvider(LLMProvider):
         return getattr(candidates[0], "content", None)
 
     def _extract_tool_call(self, response: Any, tools: list[ToolDefinition] | None = None) -> ToolCall | None:
+        candidates = getattr(response, "candidates", None) or []
+        if candidates and "MALFORMED_FUNCTION_CALL" in str(getattr(candidates[0], "finish_reason", "")):
+            raise InvalidProviderResponseError("Gemini returned a malformed function call")
         content = self._get_model_content(response)
         calls = [
             part.function_call for part in getattr(content, "parts", None) or []
@@ -180,6 +183,8 @@ class GeminiProvider(LLMProvider):
     @staticmethod
     def _extract_textual_tool_call(text: str, tools: list[ToolDefinition] | None) -> ToolCall | None:
         """Normalize Gemini's observed textual tool-call fallback, never arbitrary prose."""
+        if re.match(r"^TOOL_CALL\s+default_api:", text.strip()):
+            raise InvalidProviderResponseError("Gemini returned a malformed textual function call")
         match = re.fullmatch(r"TOOL_CALL\s+([A-Za-z_][A-Za-z0-9_]*)\s+(.+)", text.strip(), re.DOTALL)
         if match is None:
             return None

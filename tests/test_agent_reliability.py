@@ -184,7 +184,7 @@ def test_failure_finalizes_events_under_original_turn():
     manager = ProviderManager([("primary", provider)])
     state = ConversationState()
     agent = Orchestrator(manager, ToolRegistry([CountingTool()]), state=state)
-    assert "Tool result:" in agent.process("count")
+    assert "Result: 1" in agent.process("count")
     assert state.pending_tool_events == []
     assert agent.process("next") == "ok"
     prior = provider.calls[-1][3]
@@ -331,7 +331,7 @@ def test_invalid_batch_after_execution_does_not_dispatch_or_fail_over(adapter):
     backup = ScriptedProvider(lambda prompt, pending: LLMResponse(text="backup"))
     manager = ProviderManager([(name, provider), ("backup", backup)])
     tool = CountingTool()
-    assert "Tool result:" in Orchestrator(manager, ToolRegistry([tool])).process("count")
+    assert "Result: 1" in Orchestrator(manager, ToolRegistry([tool])).process("count")
     assert tool.values == [1]
     assert backup.calls == []
 
@@ -374,7 +374,7 @@ def test_ollama_missing_continuation_model_does_not_retry_on_general_model():
     tool = CountingTool()
     manager = ProviderManager([("ollama", provider)])
     result = Orchestrator(manager, ToolRegistry([tool])).process("calculate using count")
-    assert "Tool result:" in result
+    assert "Result: 1" in result
     assert tool.values == [1]
     assert [payload["model"] for payload in queue.calls] == ["qwen3:4b", "qwen3:4b"]
 

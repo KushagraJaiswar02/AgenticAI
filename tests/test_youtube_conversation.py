@@ -50,9 +50,9 @@ def test_play_references():
     state.last_playlists = [(PID, 'list'), ('PLsecond', 'second')]
     service.first_video.return_value = VID
     with patch('app.youtube.tools._open') as opening:
-        PlayTool(service, state).call({'target': 'playlist', 'ref': '2'})
+        PlayTool(service, state).call({'kind': 'playlist', 'ref': '2'})
         service.first_video.assert_called_once_with('PLsecond')
-        PlayTool(service, state).call({'target': 'video', 'ref': 'latest'})
+        PlayTool(service, state).call({'kind': 'video', 'ref': 'latest'})
         assert opening.call_count == 2
 
 
@@ -94,7 +94,7 @@ def test_multiturn_native_flow_and_no_browser_calls():
     service.latest.return_value = {'video_id': VID, 'title': 'Video'}
     service.playlists.return_value = ([{'id': PID, 'title': 'List', 'video_count': 1}], None)
     service.first_video.return_value = VID
-    calls = [('youtube_open_channel', {'handle_or_name': '@channel'}), ('youtube_channel_latest_video', {}), ('youtube_list_playlists', {}), ('youtube_play', {'target': 'playlist', 'ref': 'that playlist'})]
+    calls = [('youtube_open_channel', {'handle_or_name': '@channel'}), ('youtube_channel_latest_video', {}), ('youtube_list_playlists', {}), ('youtube_play', {'kind': 'playlist', 'ref': 'that playlist'})]
     provider = FakeLLMProvider([response for name, args in calls for response in (LLMResponse(tool_call=ToolCall(name, args)), LLMResponse(text='Done'))])
     registry = ToolRegistry([OpenChannelTool(service, state.youtube), LatestTool(service, state.youtube), PlaylistsTool(service, state.youtube), PlayTool(service, state.youtube)])
     agent = Orchestrator(provider, registry, state=state)
@@ -134,7 +134,7 @@ def test_second_one_ordinal_and_untrusted_url():
     state.last_playlists = [(PID, 'first'), ('PLsecond', 'second')]
     service.first_video.return_value = VID
     with patch('app.youtube.tools._open', return_value=Mock(success=True)):
-        assert PlayTool(service, state).call({'target': 'playlist', 'ref': 'second one'}).success
+        assert PlayTool(service, state).call({'kind': 'playlist', 'ref': 'second one'}).success
     service.first_video.assert_called_once_with('PLsecond')
     with pytest.raises(ValueError):
         launch('https://www.youtube.com/watch?v=abcdefghijk&list=--flag', 'app')
@@ -147,7 +147,7 @@ def test_pagination_shows_ten_and_replaces_visible_indexes():
     tool = PlaylistsTool(service, state)
     first = tool.call({})
     assert len(first.data['playlists']) == 10
-    assert first.data['has_more'] and 'more available' in first.data['message']
+    assert first.data['has_more'] and 'more matches available' in first.data['message']
     second = tool.call({'next_page': True})
     assert second.data['playlists'][0]['id'] == 'PL010'
     assert state.last_playlists[0][0] == 'PL010'
@@ -200,15 +200,15 @@ def test_missing_and_empty_resources_and_launch_errors():
     result = LatestTool(service, state).call({})
     assert not result.success and 'quota' in result.error
     service.playlists.return_value = ([], None)
-    assert 'no playlists' in PlaylistsTool(service, state).call({}).data['message'].lower()
+    assert 'no matching playlists' in PlaylistsTool(service, state).call({}).data['message'].lower()
     service.resolve.side_effect = YouTubeError('not_found', 'Channel not found')
     assert 'not found' in OpenChannelTool(service, state).call({'handle_or_name': '@missing'}).error
     with patch('app.youtube.launcher.os.path.isfile', return_value=False):
-        assert 'Chrome' in _open(video_url(VID), 'app').error
+        assert 'Chrome' in _open(video_url(VID), 'app', tool_name='youtube_play').error
     with patch('app.youtube.launcher.os.path.isfile', return_value=True), patch('app.youtube.launcher.subprocess.Popen', side_effect=OSError('failed')):
-        assert not _open(video_url(VID), 'app').success
+        assert not _open(video_url(VID), 'app', tool_name='youtube_play').success
     service.first_video.side_effect = YouTubeError('no_videos', 'Playlist has no videos')
-    assert 'no videos' in PlayTool(service, state).call({'target': 'playlist', 'ref': PID}).error
+    assert 'no videos' in PlayTool(service, state).call({'kind': 'playlist', 'ref': PID}).error
 
 
 def test_handle_first_and_missing_handle_search_fallback(caplog):
@@ -291,10 +291,107 @@ def test_validation_logging_fields_without_values(caplog):
     from app.orchestrator import Orchestrator
     from app.tools import ToolRegistry
     state, service = setup()
-    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_open_channel', {'channel_id': 'private_invalid_value', 'target': 'secret_destination'})), LLMResponse(text='Corrected')])
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_open_channel', {'channel_id': 'private_invalid_value', 'open_in': 'secret_destination'})), LLMResponse(text='Corrected')])
     agent = Orchestrator(provider, ToolRegistry([OpenChannelTool(service, state)]))
     with caplog.at_level(logging.WARNING):
         agent.process('open a channel')
     assert 'Tool schema validation failed tool=youtube_open_channel' in caplog.text
-    assert 'channel_id' in caplog.text and 'target' in caplog.text
+    assert 'channel_id' in caplog.text and 'open_in' in caplog.text
     assert 'private_invalid_value' not in caplog.text and 'secret_destination' not in caplog.text
+
+
+def test_playlist_query_uses_cache_and_preserves_displayed_indices():
+    state, service = setup()
+    service.playlists.return_value = ([{'id': 'PLone', 'title': 'Mortuary Assistant Part 1', 'video_count': 4}, {'id': 'PLtwo', 'title': 'Other game', 'video_count': 1}, {'id': 'PLthree', 'title': 'The MORTUARY ASSISTANT finale', 'video_count': 3}], None)
+    tool = PlaylistsTool(service, state)
+    result = tool.call({'query': 'mortuary assistant'})
+    assert result.data['total_matches'] == 2
+    assert [item['id'] for item in result.data['playlists']] == ['PLone', 'PLthree']
+    assert state.last_playlists[1][0] == 'PLthree'
+    tool.call({'query': 'other'})
+    assert service.playlists.call_count == 1
+
+
+def test_swapped_enums_give_allowed_values_and_received_types():
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse, ToolCall
+    from app.orchestrator import Orchestrator
+    from app.tools import ToolRegistry
+    state, service = setup()
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_play', {'kind': 'brave', 'open_in': 'playlist', 'ref': 2})), LLMResponse(text='Please clarify')])
+    Orchestrator(provider, ToolRegistry([PlayTool(service, state)])).process('play the second one')
+    payload = provider.calls[1].tool_result
+    assert 'video' in payload['error'] and 'playlist' in payload['error']
+    assert 'app' in payload['error'] and 'brave' in payload['error']
+    assert all(i['received_type'] == 'str' for i in payload['issues'])
+    assert 'received type' in payload['error']
+
+
+def test_three_calls_per_tool_per_turn():
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse, ToolCall
+    from app.orchestrator import Orchestrator
+    from app.session import ConversationState
+    from app.tools import ToolRegistry
+    state = ConversationState()
+    state.youtube.set_channel(CID, 'Channel', PID)
+    service = Mock()
+    service.playlists.return_value = ([{'id': 'PLone', 'title': 'Example', 'video_count': 1}], None)
+    provider = FakeLLMProvider([*[LLMResponse(tool_call=ToolCall('youtube_list_playlists', {'query': str(n)}, call_id=str(n))) for n in range(4)], LLMResponse(text='Finished')])
+    registry = ToolRegistry([PlaylistsTool(service, state.youtube)])
+    assert Orchestrator(provider, registry, state=state).process('find playlists') == 'Finished'
+    assert service.playlists.call_count == 1
+    assert provider.calls[-1].tool_result['status'] == 'tool_call_limit'
+    assert 'three times' in provider.calls[-1].tool_result['message']
+
+
+def test_launch_audit_sanitized_and_failure(caplog):
+    import logging
+    from app.youtube.tools import _open
+    with caplog.at_level(logging.INFO, logger='jarvis.youtube'):
+        with patch('app.youtube.launcher.os.path.isfile', return_value=True), patch('app.youtube.launcher.subprocess.Popen'):
+            assert _open(video_url(VID, PID), 'app', tool_name='youtube_play', video=True).success
+        with patch('app.youtube.launcher.os.path.isfile', return_value=False):
+            assert not _open(channel_url(CID), 'app', tool_name='youtube_open_channel').success
+    assert 'tool=youtube_play open_in=app kind=playlist result=started' in caplog.text
+    assert 'tool=youtube_open_channel open_in=app kind=channel result=failed' in caplog.text
+    assert VID not in caplog.text and CID not in caplog.text and PID not in caplog.text
+
+
+def test_malformed_gemini_text_never_returned():
+    from app.gemini_provider import GeminiProvider
+    from app.errors import InvalidProviderResponseError
+    with pytest.raises(InvalidProviderResponseError):
+        GeminiProvider._extract_textual_tool_call('TOOL_CALL default_api:youtube_play {destination:playlist,ref:2,target:brave}', [])
+
+
+def test_playlist_service_reaches_ten_page_cap(caplog):
+    import httpx, logging
+    from app.youtube_api import YouTubeAPI, youtube_request_budget
+    from app.youtube.service import YouTubeService
+    calls = []
+    def handler(request):
+        calls.append(request)
+        index = len(calls)
+        return httpx.Response(200, json={'items': [{'id': f'PL{index:03}', 'snippet': {'title': f'List {index}'}, 'contentDetails': {'itemCount': index}}], 'nextPageToken': f'page{index}'})
+    service = YouTubeService(YouTubeAPI('key', transport=httpx.MockTransport(handler)))
+    with caplog.at_level(logging.INFO, logger='jarvis.youtube'), youtube_request_budget():
+        items, token = service.playlists(CID)
+    assert len(calls) == 10 and len(items) == 10 and token == 'page10'
+    assert caplog.text.count('estimated quota units: 1') == 10
+
+
+def test_plain_playlist_result_after_provider_failure():
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse, ToolCall
+    from app.orchestrator import Orchestrator
+    from app.session import ConversationState
+    from app.tools import ToolRegistry
+    state = ConversationState()
+    state.youtube.set_channel(CID, 'Channel', PID)
+    service = Mock()
+    service.playlists.return_value = ([{'id': PID, 'title': 'Mortuary Assistant', 'video_count': 1}], None)
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_list_playlists', {'query': 'mortuary'}))])
+    result = Orchestrator(provider, ToolRegistry([PlaylistsTool(service, state.youtube)]), state=state).process('find mortuary playlist')
+    assert 'Mortuary Assistant' in result and 'Total matches: 1' in result
+    assert '"playlists"' not in result and 'PLabcdef' not in result
