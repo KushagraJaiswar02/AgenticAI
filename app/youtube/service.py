@@ -26,26 +26,39 @@ class YouTubeService:
 
     def resolve(self, name):
         budget = _active_budget.get() or _RequestBudget()
+        name = name.strip()
         if CHANNEL.fullmatch(name):
             page = self.get("channels", {"part": "snippet,contentDetails", "id": name}, budget)
             candidates = page.items
-        elif name.startswith("@"):
-            page = self.get("channels", {"part": "snippet,contentDetails", "forHandle": name}, budget)
-            candidates = page.items
         else:
-            page = self.get("search", {"part": "snippet", "type": "channel", "q": name, "maxResults": 10}, budget)
-            candidates = [{"id": item.get("snippet", {}).get("channelId"), "snippet": item.get("snippet", {})} for item in page.items]
+            candidates = []
+            if name.startswith("@") or not any(char.isspace() for char in name):
+                handle = name if name.startswith("@") else "@" + name
+                page = self.get("channels", {"part": "snippet,contentDetails", "forHandle": handle}, budget)
+                candidates = page.items
+            if not candidates:
+                page = self.get("search", {"part": "snippet", "type": "channel", "q": name.lstrip("@"), "maxResults": 10}, budget)
+                ids = list(dict.fromkeys(item.get("snippet", {}).get("channelId") for item in page.items
+                    if isinstance(item.get("snippet"), dict) and isinstance(item["snippet"].get("channelId"), str)
+                    and CHANNEL.fullmatch(item["snippet"]["channelId"])))
+                if not ids:
+                    raise YouTubeError("not_found", "No matching YouTube channel found.")
+                details = self.get("channels", {"part": "snippet,contentDetails,statistics", "id": ",".join(ids)}, budget)
+                by_id = {item.get("id"): item for item in details.items if isinstance(item.get("id"), str)}
+                candidates = [by_id[identifier] for identifier in ids if identifier in by_id]
         candidates = [item for item in candidates if isinstance(item.get("id"), str) and CHANNEL.fullmatch(item["id"]) and isinstance(item.get("snippet"), dict)]
         if not candidates:
             raise YouTubeError("not_found", "No matching YouTube channel found.")
         if len(candidates) > 1:
-            return {"candidates": [{"channel_id": x["id"], "title": x["snippet"].get("title", "")} for x in candidates], "message": "Multiple channels found; ask the user which one."}
+            choices = []
+            for index, item in enumerate(candidates, 1):
+                snippet = item["snippet"]
+                stats = item.get("statistics") or {}
+                count = stats.get("subscriberCount") if isinstance(stats, dict) else None
+                choices.append({"number": index, "channel_id": item["id"], "title": str(snippet.get("title") or ""),
+                                "handle": snippet.get("customUrl"), "subscribers": int(count) if isinstance(count, str) and count.isascii() and count.isdigit() and len(count) <= 20 else None})
+            return {"candidates": choices, "message": "Multiple channels found. Ask which one, then call youtube_open_channel with candidate_ref."}
         item = candidates[0]
-        if not name.startswith("@") and not CHANNEL.fullmatch(name):
-            page = self.get("channels", {"part": "snippet,contentDetails", "id": item["id"]}, budget)
-            if not page.items:
-                raise YouTubeError("not_found", "Channel is unavailable.")
-            item = page.items[0]
         uploads = item.get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads", "")
         if not CHANNEL.fullmatch(str(item.get("id", ""))) or not PLAYLIST.fullmatch(str(uploads)):
             raise YouTubeError("invalid_response", "YouTube returned invalid channel data.")

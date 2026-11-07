@@ -8,7 +8,9 @@ from app.youtube_api import YouTubeError
 
 class ChannelInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    handle_or_name: str = Field(min_length=1, max_length=100)
+    handle_or_name: str | None = Field(default=None, min_length=1, max_length=100, description="Channel name or @handle for a new lookup; omit when using channel_id or candidate_ref.")
+    channel_id: str | None = Field(default=None, pattern=r"^UC[A-Za-z0-9_-]{22}$", description="Exact channel ID, when known.")
+    candidate_ref: str | int | None = Field(default=None, description="One-based candidate number or ordinal from the last ambiguous channel result.")
     target: Literal["app", "brave"] | None = None
 
 
@@ -103,15 +105,34 @@ def _open(url, destination, *, video=False):
 
 class OpenChannelTool(BaseYouTubeTool):
     name = "youtube_open_channel"
-    description = "Resolve and open a YouTube channel from its @handle or name. Ask the user to choose if the name is ambiguous. Do not use web search."
+    description = "Open a YouTube channel: provide exactly one of handle_or_name, channel_id, or candidate_ref. After an ambiguous channel result, ask which candidate and call youtube_open_channel again with candidate_ref (e.g. 1 or second one), never youtube_play. target is app or brave; omit for the default. Do not use web search."
     input_model = ChannelInput
     risk_level = RiskLevel.LOW
 
     def execute(self, arguments):
         from app.youtube.launcher import channel_url
         try:
-            channel = self.service.resolve(arguments.handle_or_name.strip())
+            supplied = sum(value is not None for value in (arguments.handle_or_name, arguments.channel_id, arguments.candidate_ref))
+            if supplied != 1:
+                return ToolExecutionResult(False, error="Provide exactly one channel name, channel ID, or candidate number.")
+            if arguments.candidate_ref is not None:
+                if not self.state.last_channel_candidates or self.state.turn - self.state.candidates_updated_at > 10:
+                    return ToolExecutionResult(False, error="Channel candidates are missing or stale. Which channel should I open?")
+                ref = str(arguments.candidate_ref).strip().lower().removeprefix("the ")
+                ordinals = {"first": 1, "first one": 1, "1st": 1, "1st one": 1,
+                            "second": 2, "second one": 2, "2nd": 2, "2nd one": 2,
+                            "third": 3, "third one": 3, "3rd": 3, "3rd one": 3}
+                number = int(ref) if ref.isascii() and ref.isdigit() else ordinals.get(ref, 0)
+                if not 1 <= number <= len(self.state.last_channel_candidates):
+                    return ToolExecutionResult(False, error="That candidate number is out of range. Which channel should I open?")
+                identifier = self.state.last_channel_candidates[number - 1][0]
+            else:
+                identifier = arguments.channel_id or arguments.handle_or_name.strip()
+                self.state.last_channel_candidates.clear()
+            channel = self.service.resolve(identifier)
             if "candidates" in channel:
+                self.state.last_channel_candidates = [(item["channel_id"], item.get("title") or "", item.get("handle")) for item in channel["candidates"]]
+                self.state.candidates_updated_at = self.state.turn
                 return ToolExecutionResult(True, channel)
             result = _open(channel_url(channel["channel_id"]), arguments.target)
             if result.success:
