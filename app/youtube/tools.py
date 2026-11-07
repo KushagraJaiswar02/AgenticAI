@@ -97,7 +97,8 @@ def _open(url, destination, *, video=False):
     except OSError as error:
         return ToolExecutionResult(False, error=f"Could not open requested destination: {error}")
     label = "YouTube app window" if chosen == "app" else "Brave"
-    return ToolExecutionResult(True, {"message": f"Opened in {label}." + (" Playback should start automatically." if video else "")})
+    message = f"Opened in {label}" + ("; playback should start automatically." if video else ".")
+    return ToolExecutionResult(True, {"message": message})
 
 
 class OpenChannelTool(BaseYouTubeTool):
