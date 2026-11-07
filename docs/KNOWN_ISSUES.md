@@ -8,3 +8,6 @@
 - Groq and OpenRouter with blank model IDs are skipped by provider construction; if fallback is disabled this can leave no provider. Cerebras is retired and not supported. Gemini's constructor handling is separate. Check model names and fallback settings in `.env`.
 - A mocked normal no-tool Ollama request made one `/api/chat` call; model switching may also send an unload request, and a missing model may trigger a fallback retry. A real server trace was not collected.
 - The full-registry test demonstrates both a successful YouTube tool selection and the fact that an intentionally incorrect provider can select a browser tool. Full malformed-response and failure-combination coverage remains incomplete; see `REPORT.md`.
+
+- Handle-first lookup and candidate selection have mocked coverage; the handle lookup was also checked live. The real Gemini ambiguity-to-selection flow has not yet been verified after the change. An earlier validation failure cannot be reconstructed because the old logs omitted field names.
+- After a non-browser tool runs, provider continuation generally cannot fail over to a different provider; the YouTube tool result is now displayed if the owner fails. Browser evidence has a separate text-only recovery path.
