@@ -89,6 +89,7 @@ class OllamaProvider(LLMProvider):
             raise LLMProviderError("Ollama tool continuation context is unavailable")
         turn = turn or ProviderTurn()
         selected_model = turn.model or decision.model
+        turn.request_model = selected_model
         tools = tools if tools is not None else turn.tools
         if images and selected_model != self._vision_model:
             raise LLMProviderError("Selected Ollama model does not support image input")
@@ -158,6 +159,8 @@ class OllamaProvider(LLMProvider):
                 payload["model"] = fallback_model
                 payload.pop("think", None)
                 selected_model = fallback_model
+                if callable(getattr(turn, "record_request_retry", None)):
+                    turn.record_request_retry(fallback_model)
                 response = self._client.post(
                     f"{self._base_url}/api/chat",
                     json=payload,

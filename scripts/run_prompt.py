@@ -13,7 +13,13 @@ from app.audit import AuditLogger
 def run_script(prompts):
     calls = [[] for _ in prompts]
     original = AuditLogger.record
+    factory = entry.create_llm_provider
+    managers = []
     current = -1
+    def create_provider(settings):
+        provider = factory(settings)
+        managers.append(provider)
+        return provider
     def record(self, **item):
         if 0 <= current < len(calls) and item.get('tool_name'):
             calls[current].append(item['tool_name'])
@@ -22,11 +28,13 @@ def run_script(prompts):
         nonlocal current
         current += 1
         return prompts[current] if current < len(prompts) else 'exit'
-    with patch.object(entry, 'read_input', side_effect=read), patch.object(AuditLogger, 'record', record):
+    with patch.object(entry, 'read_input', side_effect=read), patch.object(AuditLogger, 'record', record), patch.object(entry, 'create_llm_provider', side_effect=create_provider):
         status = entry.main()
     for index, (prompt, events) in enumerate(zip(prompts, calls), 1):
         print(f'Turn {index}: {prompt}')
         print('Tool events: ' + (', '.join(events) if events else '(none)'))
+    counts = managers[0].request_counts() if managers and hasattr(managers[0], "request_counts") else {}
+    print("LLM requests by provider: " + (", ".join(f"{name}={count}" for name, count in counts.items()) if counts else "none"))
     return status
 
 

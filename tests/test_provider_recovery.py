@@ -337,3 +337,16 @@ def test_request_shape_matches_tool_result_ids_without_logging_them():
     shape = chat_shape(messages, [])
     assert shape['matched_tool_results'] == 1 and shape['unmatched_tool_results'] == 1
     assert 'secret' not in str(shape) and 'wrong-id' not in str(shape)
+
+
+def test_request_accounting_logs_provider_model_turn_and_step(caplog):
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse
+    provider = FakeLLMProvider([LLMResponse(text='ok')])
+    provider._model = 'fixture-model'
+    manager = ProviderManager([('fixture', provider)])
+    with caplog.at_level(logging.INFO):
+        assert manager.generate('private content', request_id='turn-123', request_step=2).text == 'ok'
+    assert manager.request_counts() == {'fixture': 1}
+    assert 'llm_request provider=fixture model=fixture-model turn_id=turn-123 step=2' in caplog.text
+    assert 'private content' not in caplog.text

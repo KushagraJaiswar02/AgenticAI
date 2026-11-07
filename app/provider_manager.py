@@ -44,6 +44,8 @@ class ProviderManager(LLMProvider):
         self._clock = clock or time.time
         self._cooldowns: dict[str, float] = {}
         self._cooldown_lock = Lock()
+        self._request_counts: dict[str, int] = {}
+        self._count_lock = Lock()
         self.provider = providers[0][0] if providers else None
 
     def generate(
@@ -59,6 +61,7 @@ class ProviderManager(LLMProvider):
         request_id: str | None = None,
         browser_evidence: dict[str, Any] | None = None,
         system_instruction: str | None = None,
+        request_step: int = 0,
     ) -> LLMResponse:
         if (tool_call is None) != (tool_result is None):
             raise LLMProviderError("Tool continuation requires both a call and a result")
@@ -107,7 +110,13 @@ class ProviderManager(LLMProvider):
                 )
             elif failures:
                 self._logger.warning("%s; attempting fallback with %s request_id=%s", failures[-1].describe(), name, request_id)
-            self._logger.info("LLM request starting with provider='%s' request_id=%s", name, request_id)
+            with self._count_lock:
+                self._request_counts[name] = self._request_counts.get(name, 0) + 1
+            def record_adapter_retry(model):
+                with self._count_lock:
+                    self._request_counts[name] = self._request_counts.get(name, 0) + 1
+                self._logger.info("llm_request provider=%s model=%s turn_id=%s step=%s", name, model, request_id or "unknown", request_step)
+            turn.record_request_retry = record_adapter_retry
             started = time.perf_counter()
             try:
                 kwargs = {
@@ -132,7 +141,11 @@ class ProviderManager(LLMProvider):
                         kwargs["system_instruction"] = BROWSER_SUMMARY_INSTRUCTION
                     else:
                         provider_prompt = f"{BROWSER_SUMMARY_INSTRUCTION}\n\n{provider_prompt}"
-                response = provider.generate(provider_prompt, **kwargs)
+                try:
+                    response = provider.generate(provider_prompt, **kwargs)
+                finally:
+                    model = getattr(turn, "request_model", None) or getattr(provider, "_model", None) or "unknown"
+                    self._logger.info("llm_request provider=%s model=%s turn_id=%s step=%s", name, model, request_id or "unknown", request_step)
                 if recovering:
                     if response.tool_call is not None or not response.text.strip():
                         raise InvalidProviderResponseError("Fallback did not return a text-only summary")
@@ -177,6 +190,10 @@ class ProviderManager(LLMProvider):
         if images and not eligible_provider:
             raise LLMProviderError("No configured provider supports image input; configure Ollama vision")
         raise ProviderUnavailableError(failures, recovering=recovery_prompt is not None) from None
+
+    def request_counts(self) -> dict[str, int]:
+        with self._count_lock:
+            return dict(self._request_counts)
 
     def _log_request_shape(self, name, prompt, conversation, tools, turn, continuation, error):
         # Log structure only: no message bodies, arguments, IDs, descriptions, or provider response text.
