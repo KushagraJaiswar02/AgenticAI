@@ -57,14 +57,14 @@ index a4fdc88..44f889c 100644
 @@ -10,13 +10,15 @@ from typing import Any
  from app.browser_security import BROWSER_TOOL_NAMES
  from app.youtube_identity import YOUTUBE_TOOLS
- 
+
 +YOUTUBE_AUDIT_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}
 +
  class AuditLogger:
      def __init__(self, logger: logging.Logger | None = None) -> None:
          self._logger = logger or logging.getLogger("jarvis.audit")
          self.records: list[dict[str, Any]] = []
- 
+
      def record(self, **record: Any) -> None:
 -        if record.get("tool_name") in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS and "arguments" in record:
 +        if record.get("tool_name") in BROWSER_TOOL_NAMES | YOUTUBE_AUDIT_TOOLS and "arguments" in record:
@@ -77,7 +77,7 @@ index dd5dbcf..3416d92 100644
 +++ b/app/orchestrator.py
 @@ -95,6 +95,7 @@ class Orchestrator:
              active_browser_request.reset(token)
- 
+
      def _process(self, user_message: str, *, images: list[str] | None = None) -> str:
 +        self._state.youtube.turn += 1
          normalized = normalize_input(user_message)
@@ -86,7 +86,7 @@ index dd5dbcf..3416d92 100644
 @@ -141,9 +142,10 @@ class Orchestrator:
              if response.tool_call is None:
                  return self._record_response(normalized, response.text)
- 
+
 -            response = self._continue_tool_calls(
 -                response, normalized, request_id, images=images, conversation=conversation, events=events,
 -            )
@@ -117,8 +117,8 @@ index aa3a5d5..e5bba1a 100644
 +from app.youtube.state import YouTubeState
 +
 +YOUTUBE_SESSION_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}
- 
- 
+
+
  @dataclass
 @@ -28,6 +31,7 @@ class PendingConfirmation:
  class ConversationState:
@@ -138,14 +138,14 @@ index aa3a5d5..e5bba1a 100644
              user_message = "[YouTube request omitted from history]"
              assistant_message = "[YouTube response omitted from history]"
 @@ -55,13 +59,13 @@ class ConversationState:
- 
+
      def record_tool_call(self, tool_name: str, arguments: dict[str, Any], *, events: list[ConversationMessage] | None = None) -> None:
          target = self.pending_tool_events if events is None else events
 -        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS:
 +        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_SESSION_TOOLS:
              arguments = {"redacted": True}
          target.append(ConversationMessage("assistant", f"TOOL_CALL {tool_name} {json.dumps(arguments, sort_keys=True, default=str)}"))
- 
+
      def record_tool_result(self, tool_name: str, result: dict[str, Any], *, events: list[ConversationMessage] | None = None) -> None:
          target = self.pending_tool_events if events is None else events
 -        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS:
@@ -159,7 +159,7 @@ index f4bdc7d..8391ce7 100644
 +++ b/app/youtube_api.py
 @@ -1,6 +1,7 @@
  """Bounded read-only access to the official YouTube Data API."""
- 
+
  import json
 +import logging
  from contextlib import contextmanager
