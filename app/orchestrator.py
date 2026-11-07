@@ -473,6 +473,8 @@ class Orchestrator:
                     if not result.success:
                         payload = result.as_dict()
                     self._state.record_tool_result(tool_call.name, payload, events=events)
+                    if tool_call.name in {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}:
+                        return self._render_youtube_conversation(result)
                     if not result.success:
                         failure = self._tool_failure_message(tool_call.name, result.error)
                         data = result.data or {}
@@ -673,7 +675,7 @@ class Orchestrator:
                         }
                 response = self._generate(
                     prompt, tools=definitions,
-                    conversation=conversation, request_id=request_id, browser_evidence=browser_evidence,
+                    conversation=conversation, request_id=request_id, request_step=step + 1, browser_evidence=browser_evidence,
                     system_instruction=RESEARCH_INSTRUCTION if observations or observation_only else None,
                     tool_call=original, tool_result=deepcopy(payload), images=images,
                 )
@@ -843,6 +845,7 @@ class Orchestrator:
         tool_result: dict | None = None,
         images: list[str] | None = None,
         request_id: str | None = None,
+        request_step: int = 0,
         browser_evidence: dict | None = None,
         system_instruction: str | None = None,
     ) -> LLMResponse:
@@ -852,7 +855,7 @@ class Orchestrator:
         kwargs = {"tools": tools}
         for name, value in (
             ("conversation", conversation), ("tool_call", tool_call), ("tool_result", tool_result),
-            ("images", images), ("request_id", request_id), ("browser_evidence", browser_evidence),
+            ("images", images), ("request_id", request_id), ("request_step", request_step), ("browser_evidence", browser_evidence),
             ("system_instruction", system_instruction),
         ):
             if name in parameters:
@@ -910,6 +913,45 @@ class Orchestrator:
         if error:
             return f"I couldn't complete the {tool_name} request: {error}"
         return f"I couldn't complete the {tool_name} request right now."
+
+    @staticmethod
+    def _render_youtube_conversation(result: ToolExecutionResult) -> str:
+        if not result.success:
+            return f"I couldn't complete the {result.tool_name} request: {_display(result.error or 'Unknown error', 400)}"
+        data = result.data or {}
+        if result.tool_name == "youtube_open_channel":
+            if "candidates" in data:
+                lines = ["Which channel do you mean?"]
+                for index, candidate in enumerate(data["candidates"], 1):
+                    label = _display(candidate.get("title") or "Untitled", 160)
+                    handle = _display(candidate.get("handle") or candidate.get("channel_id") or "", 120)
+                    subscribers = candidate.get("subscribers")
+                    lines.append(f"{index}. {label} ({handle}; subscribers: {subscribers if subscribers is not None else 'unknown'})")
+                return "\n".join(lines)
+            return _display(data.get("message") or "Opened the channel.", 400)
+        if result.tool_name == "youtube_play":
+            return _display(data.get("message") or "Opened.", 400).split("; playback should start automatically")[0].rstrip(".") + "."
+        if result.tool_name == "youtube_list_playlists":
+            lines = [f"Playlists ({data.get('total_matches', 0)} matches):"]
+            for item in data.get("playlists", []):
+                count = item.get("video_count")
+                lines.append(f"{item.get('number')}. {_display(item.get('title') or 'Untitled', 160)}" + (f" ({count} videos)" if count is not None else ""))
+            lines.append(_display(data.get("message") or "", 400))
+            return "\n".join(line for line in lines if line)
+        from app.youtube_identity import video_url
+        lines = [f"Title: {_display(data.get('title') or 'Unavailable', 200)}"]
+        for key, label in (("published_at", "Uploaded"), ("duration", "Duration"), ("views", "Views"), ("likes", "Likes")):
+            if data.get(key) is not None:
+                lines.append(f"{label}: {_display(data[key], 100)}")
+        if data.get("looks_like_short") is not None:
+            lines.append("Looks like a Short: " + ("yes" if data["looks_like_short"] else "no"))
+        try:
+            lines.append(f"Link: {video_url(data.get('video_id') or '')}")
+        except ValueError:
+            pass
+        if data.get("description_excerpt"):
+            lines.append("Description excerpt: " + _display(data["description_excerpt"], 200))
+        return "\n".join(lines)
 
     @staticmethod
     def _plain_tool_result(data: dict) -> str:

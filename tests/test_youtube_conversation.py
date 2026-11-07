@@ -95,14 +95,14 @@ def test_multiturn_native_flow_and_no_browser_calls():
     service.playlists.return_value = ([{'id': PID, 'title': 'List', 'video_count': 1}], None)
     service.first_video.return_value = VID
     calls = [('youtube_open_channel', {'handle_or_name': '@channel'}), ('youtube_channel_latest_video', {}), ('youtube_list_playlists', {}), ('youtube_play', {'kind': 'playlist', 'ref': 'that playlist'})]
-    provider = FakeLLMProvider([response for name, args in calls for response in (LLMResponse(tool_call=ToolCall(name, args)), LLMResponse(text='Done'))])
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall(name, args)) for name, args in calls])
     registry = ToolRegistry([OpenChannelTool(service, state.youtube), LatestTool(service, state.youtube), PlaylistsTool(service, state.youtube), PlayTool(service, state.youtube)])
     agent = Orchestrator(provider, registry, state=state)
     with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened'})):
         for prompt in ['open xyz channel', 'tell me about their latest video', 'what playlists does it have', 'play that playlist']:
-            assert agent.process(prompt) == 'Done'
+            assert agent.process(prompt)
     assert service.first_video.call_args.args == (PID,)
-    assert {call.tool_call.name for call in provider.calls if call.tool_call} == {x[0] for x in calls}
+    assert len(provider.calls) == 4 and all(call.tool_call is None for call in provider.calls)
 
 
 def test_plain_name_search_cost_and_ambiguity(caplog):
@@ -335,16 +335,9 @@ def test_three_calls_per_tool_per_turn():
     from app.fake_provider import FakeLLMProvider
     from app.llm import LLMResponse, ToolCall
     from app.orchestrator import Orchestrator
-    from app.session import ConversationState
-    from app.tools import ToolRegistry
-    state = ConversationState()
-    state.youtube.set_channel(CID, 'Channel', PID)
-    service = Mock()
-    service.playlists.return_value = ([{'id': 'PLone', 'title': 'Example', 'video_count': 1}], None)
-    provider = FakeLLMProvider([*[LLMResponse(tool_call=ToolCall('youtube_list_playlists', {'query': str(n)}, call_id=str(n))) for n in range(4)], LLMResponse(text='Finished')])
-    registry = ToolRegistry([PlaylistsTool(service, state.youtube)])
-    assert Orchestrator(provider, registry, state=state).process('find playlists') == 'Finished'
-    assert service.playlists.call_count == 1
+    from app.tools import ToolRegistry, TimeTool
+    provider = FakeLLMProvider([*[LLMResponse(tool_call=ToolCall('time', {}, call_id=str(n))) for n in range(4)], LLMResponse(text='Finished')])
+    assert Orchestrator(provider, ToolRegistry([TimeTool()])).process('time') == 'Finished'
     assert provider.calls[-1].tool_result['status'] == 'tool_call_limit'
     assert 'three times' in provider.calls[-1].tool_result['message']
 
@@ -397,7 +390,7 @@ def test_plain_playlist_result_after_provider_failure():
     service.playlists.return_value = ([{'id': PID, 'title': 'Mortuary Assistant', 'video_count': 1}], None)
     provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_list_playlists', {'query': 'mortuary'}))])
     result = Orchestrator(provider, ToolRegistry([PlaylistsTool(service, state.youtube)]), state=state).process('find mortuary playlist')
-    assert 'Mortuary Assistant' in result and 'Total matches: 1' in result
+    assert 'Mortuary Assistant' in result and '1 matches' in result
     assert '"playlists"' not in result and 'PLabcdef' not in result
 
 
@@ -425,3 +418,20 @@ def test_explicit_channel_read_only_does_not_launch(tool_type):
         assert tool_type(service, state).call({'channel': '@example'}).success
         launch_mock.assert_not_called()
     service.resolve.assert_called_once_with('@example')
+
+
+def test_youtube_response_templates_cover_results_and_errors():
+    from app.orchestrator import Orchestrator
+    from app.tools import ToolExecutionResult
+    render = Orchestrator._render_youtube_conversation
+    candidates = render(ToolExecutionResult(True, {'candidates': [{'title': 'Channel', 'handle': '@channel', 'subscribers': 42}]}, tool_name='youtube_open_channel'))
+    assert 'Channel' in candidates and '@channel' in candidates and '42' in candidates
+    assert 'Opened' in render(ToolExecutionResult(True, {'message': 'Opened in YouTube app window.'}, tool_name='youtube_open_channel'))
+    latest = render(ToolExecutionResult(True, {'title': 'Video', 'published_at': '2026-01-01', 'duration': 'PT30S', 'views': 123, 'likes': 5, 'looks_like_short': True, 'video_id': VID, 'description_excerpt': 'x' * 250}, tool_name='youtube_channel_latest_video'))
+    assert all(text in latest for text in ('Video', '2026-01-01', 'PT30S', '123', 'Likes: 5', 'Short: yes', VID))
+    assert 'x' * 201 not in latest
+    listing = render(ToolExecutionResult(True, {'total_matches': 1, 'playlists': [{'number': 1, 'title': 'My list', 'video_count': 3}], 'message': 'Listed.'}, tool_name='youtube_list_playlists'))
+    assert 'My list' in listing and '3 videos' in listing
+    playing = render(ToolExecutionResult(True, {'message': 'Opened in YouTube app window; playback should start automatically.'}, tool_name='youtube_play'))
+    assert 'Opened in YouTube app window' in playing and 'playback' not in playing
+    assert 'failed' in render(ToolExecutionResult(False, error='failed', tool_name='youtube_play'))
