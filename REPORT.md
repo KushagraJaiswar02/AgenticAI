@@ -44,3 +44,145 @@ Updated the architecture and known-issues documents and added a complete registe
 - “Brave only if specified” was chosen over the contradictory optional fallback wording. There is no automatic fallback.
 - Full test coverage of all malformed external API payloads and all failure combinations is not claimed.
 - The branch-specific report contains the characterization evidence; the required faithful failing end-to-end reproduction is blocked by missing event/denial details, not represented as complete.
+
+## Audited changes against main
+
+The following is the requested diff for the four integration files:
+
+```diff
+diff --git a/app/audit.py b/app/audit.py
+index a4fdc88..44f889c 100644
+--- a/app/audit.py
++++ b/app/audit.py
+@@ -10,13 +10,15 @@ from typing import Any
+ from app.browser_security import BROWSER_TOOL_NAMES
+ from app.youtube_identity import YOUTUBE_TOOLS
+ 
++YOUTUBE_AUDIT_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}
++
+ class AuditLogger:
+     def __init__(self, logger: logging.Logger | None = None) -> None:
+         self._logger = logger or logging.getLogger("jarvis.audit")
+         self.records: list[dict[str, Any]] = []
+ 
+     def record(self, **record: Any) -> None:
+-        if record.get("tool_name") in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS and "arguments" in record:
++        if record.get("tool_name") in BROWSER_TOOL_NAMES | YOUTUBE_AUDIT_TOOLS and "arguments" in record:
+             record["arguments"] = "[REDACTED]"
+         safe = {key: self._sanitize(value, key) for key, value in record.items()}
+         safe.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
+diff --git a/app/orchestrator.py b/app/orchestrator.py
+index dd5dbcf..3416d92 100644
+--- a/app/orchestrator.py
++++ b/app/orchestrator.py
+@@ -95,6 +95,7 @@ class Orchestrator:
+             active_browser_request.reset(token)
+ 
+     def _process(self, user_message: str, *, images: list[str] | None = None) -> str:
++        self._state.youtube.turn += 1
+         normalized = normalize_input(user_message)
+         if not normalized:
+             raise ApplicationError("Message must not be empty")
+@@ -141,9 +142,10 @@ class Orchestrator:
+             if response.tool_call is None:
+                 return self._record_response(normalized, response.text)
+ 
+-            response = self._continue_tool_calls(
+-                response, normalized, request_id, images=images, conversation=conversation, events=events,
+-            )
++            with youtube_request_budget():
++                response = self._continue_tool_calls(
++                    response, normalized, request_id, images=images, conversation=conversation, events=events,
++                )
+             self._state.record_turn(normalized, response, tool_events=events)
+             return response
+         except ApplicationError:
+@@ -768,6 +770,8 @@ class Orchestrator:
+     @staticmethod
+     def _tool_result_payload(tool_result: ToolExecutionResult) -> dict:
+         payload = dict(tool_result.data or {})
++        if tool_result.tool_name in {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"} and not tool_result.success:
++            payload.update({"success": False, "error": tool_result.error})
+         if tool_result.tool_name not in {
+             "create_file", "read_file", "write_file", "list_directory", "change_directory",
+             "search_files", "create_directory", "copy_file", "move_file", "rename_file", "delete_file",
+diff --git a/app/session.py b/app/session.py
+index aa3a5d5..e5bba1a 100644
+--- a/app/session.py
++++ b/app/session.py
+@@ -15,6 +15,9 @@ from app.browser_security import BROWSER_TOOL_NAMES
+ from app.llm import ConversationMessage, ToolCall
+ from app.path_resolver import PathResolver
+ from app.youtube_identity import YOUTUBE_TOOLS
++from app.youtube.state import YouTubeState
++
++YOUTUBE_SESSION_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}
+ 
+ 
+ @dataclass
+@@ -28,6 +31,7 @@ class PendingConfirmation:
+ class ConversationState:
+     filesystem_context: FilesystemContext | None = None
+     browser_context: BrowserContext | None = None
++    youtube: YouTubeState = field(default_factory=YouTubeState)
+     history: list[tuple[str, str]] = field(default_factory=list)
+     message_history: list[ConversationMessage] = field(default_factory=list)
+     pending_tool_events: list[ConversationMessage] = field(default_factory=list)
+@@ -40,7 +44,7 @@ class ConversationState:
+                for event in events if event.content.startswith("TOOL_CALL ")):
+             user_message = "[Browser request omitted from history]"
+             assistant_message = "[Browser response omitted from history]"
+-        if any(event.content.split(" ", 2)[1] in YOUTUBE_TOOLS
++        if any(event.content.split(" ", 2)[1] in YOUTUBE_SESSION_TOOLS
+                for event in events if event.content.startswith("TOOL_CALL ")):
+             user_message = "[YouTube request omitted from history]"
+             assistant_message = "[YouTube response omitted from history]"
+@@ -55,13 +59,13 @@ class ConversationState:
+ 
+     def record_tool_call(self, tool_name: str, arguments: dict[str, Any], *, events: list[ConversationMessage] | None = None) -> None:
+         target = self.pending_tool_events if events is None else events
+-        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS:
++        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_SESSION_TOOLS:
+             arguments = {"redacted": True}
+         target.append(ConversationMessage("assistant", f"TOOL_CALL {tool_name} {json.dumps(arguments, sort_keys=True, default=str)}"))
+ 
+     def record_tool_result(self, tool_name: str, result: dict[str, Any], *, events: list[ConversationMessage] | None = None) -> None:
+         target = self.pending_tool_events if events is None else events
+-        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS:
++        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_SESSION_TOOLS:
+             data = result.get("result")
+             data = data if isinstance(data, dict) else result
+             result = {key: data[key] for key in ("status", "http_status") if key in data}
+diff --git a/app/youtube_api.py b/app/youtube_api.py
+index f4bdc7d..8391ce7 100644
+--- a/app/youtube_api.py
++++ b/app/youtube_api.py
+@@ -1,6 +1,7 @@
+ """Bounded read-only access to the official YouTube Data API."""
+ 
+ import json
++import logging
+ from contextlib import contextmanager
+ from contextvars import ContextVar
+ from dataclasses import dataclass, field
+@@ -163,6 +164,7 @@ class YouTubeAPI:
+     def _get(self, client: httpx.Client, endpoint: str, params: dict, schema, budget: _RequestBudget):
+         for attempt in range(2):
+             remaining = budget.reserve()
++            logging.getLogger("jarvis.youtube").info("YouTube API %s estimated quota units: %s", endpoint, 100 if endpoint == "search" else 1)
+             try:
+                 with client.stream("GET", endpoint, params=params,
+                                    timeout=httpx.Timeout(min(5, remaining), connect=min(3, remaining))) as response:
+```
+
+## Final verification and commits
+
+- Chromium-enabled main baseline: **553 passed, 2 skipped** (`JARVIS_TEST_REAL_BROWSER=1`; public-search opt-in remains off).
+- Chromium-enabled final YouTube branch: **570 passed, 2 skipped** in 178.84 seconds. The increase is 17 new tests. The intermediate focused suite also passed all 17 YouTube tests. The two temporary failures while adding pagination were explained by old mocks returning the previous service shape and were corrected.
+- YouTube branch commits added in this session: `9a3b683`, `d9262e6`, `c7af373`, `a876ada`, `0699bbf`; its original three commits remain `c65dda0`, `d1a4945`, `26869e9`.
+- Grant branch: `e2b1036`. Its report and characterization tests are in the separate worktree `C:\PROJECTSPACE\WorkSpace\JARVIS-grant-repro`.
+- On both branches, `git diff --stat main -- app/browser_navigation.py app/browser_security.py app/browser_research.py` is empty. `git diff --stat main -- 'app/browser*'` is also empty on both branches.
+- Housekeeping checks used mocked providers/HTTP: both blank-model providers were skipped with fallback disabled, and one no-tool Ollama prompt made one mocked `/api/chat` request. No live Ollama trace was obtained.
+- The current CLI has no explicit session-reset command; starting a new CLI session constructs fresh YouTube state.
+
+The exact original failure traces remain unavailable. For Bug A, collect the sanitized requested URL and main-frame CDP event details listed in the grant-branch report. For Bug B, collect the denied tool name, sanitized arguments/destination and the tool definitions offered for that continuation. A faithful failing reproduction and a justified fix depend on those details.
