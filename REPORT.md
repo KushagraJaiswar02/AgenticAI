@@ -202,3 +202,40 @@ Live verification: a read-only API call resolved `beastboyshub` directly to chan
 Local commits: `0f38ae1` and `58049ca`. No provider-manager, browser navigation, browser security, or browser research files changed.
 
 Chromium-enabled regression after this follow-up: **577 passed, 2 skipped** in 194.38 seconds, compared with the previous 570 passed, 2 skipped. The seven additional passing cases cover handle lookup and search fallback, three candidate references, expiry/ID selection, result preservation/context, and safe schema logging. The skipped public-search cases remain separately opt-in. `git diff --stat main -- app/browser_navigation.py app/browser_security.py app/browser_research.py` is empty.
+
+## YouTube follow-up #2 — 2026-11-08
+
+Playback now uses `kind`, `ref`, and optional `open_in`; channel opening uses the same `open_in` enum. Descriptions direct the model to request Brave only when the user explicitly asks. The descriptions are guidance to a native tool-calling model, not a deterministic guarantee against a model choosing Brave. The schema-retry payload includes each failing field, allowed values or expected type, and received type without the received value.
+
+Playlist name search filters a per-channel cache by case-insensitive title tokens. Fetching the cache makes at most ten `playlists.list` calls, with shared attempt accounting and the existing 15-second deadline. It reports whether the API page cap was reached, returns at most ten matching items, and preserves the displayed ordering for later references. `next_page` retains the current query. Changing channel clears the cache. The normal shared YouTube budget is six attempts; for playlist retrieval it is extended to allow up to ten additional attempts, including retries, under the same deadline. Calls are logged with their quota cost.
+
+A per-turn per-tool guard returns feedback on the fourth attempted call. The launcher records one sanitized INFO event per attempt, giving tool, destination, URL kind, and outcome; it does not log URLs, IDs, or argv. Launch success wording follows only a successful `Popen` return. Launches were mocked in tests; no real process launch was attempted.
+
+### Gemini textual call leak
+
+`app/gemini_provider.py:184-198` previously recognized only `TOOL_CALL <simple_name> <JSON>`. The observed `default_api:youtube_play` prefix did not match, so it was treated as ordinary text and could reach `app/orchestrator.py:146`. The adapter now rejects this malformed prefix and the `MALFORMED_FUNCTION_CALL` finish reason. The existing validation-retry mechanism requires a parsed `ToolCall`; it cannot safely reconstruct unquoted malformed arguments. The adapter therefore reports an invalid provider response rather than fabricating a call or exposing the text. Automatic retry of that malformed response remains unimplemented.
+
+### Daily-quota failover investigation (report only)
+
+`app/provider_failures.py:17,79-80,142` treats both daily quota and rate limit as recoverable categories. A fresh request may try the next configured provider. Once a tool call is owned by a provider, however, `app/provider_manager.py:59-82,141-148` requires its native continuation and breaks on a recoverable failure when no browser evidence is present. Gemini continuation uses provider-specific native message/function-response objects (`app/gemini_provider.py:85-96`). Thus the reported failure followed already-executed tools and the continuation ownership rule; it was not because daily quota is globally non-retryable. No provider-manager code was changed.
+
+A possible future **design sketch**, not an applied or complete patch, is to change the continuation failure branch as follows:
+
+```diff
+-                    if not browser_evidence or images or failure.category not in RECOVERABLE:
++                    if images or failure.category not in RECOVERABLE:
+                         break
+-                    recovery_prompt = self._browser_summary_prompt(prompt, browser_evidence)
++                    if browser_evidence:
++                        recovery_prompt = self._browser_summary_prompt(prompt, browser_evidence)
++                    else:
++                        recovery_prompt = make_bounded_untrusted_tool_result_prompt(prompt, tool_result)
+```
+
+That sketch also requires a separate non-browser synthesis instruction and wording, privacy review for sending tool results to another provider, and tests. The existing recovery branch must remain text-only with tools disabled; it must not re-execute a completed tool or replay Gemini-native messages to a different adapter. This follow-up instead renders the last tool result in plain language when the provider fails.
+
+Focused mocked tests cover swapped enums, validation messages, malformed textual calls, cache/filter/index behavior, the ten-page quota cap, loop guard, sanitized launch logs and plain-language fallback. No real-provider or real-launch verification was performed in this follow-up. The playlist app-window queue remains unverified.
+
+Local code commits: `c6620ef`, `d5df2e2`, and `6dd249d`. Browser navigation, security, and research files remain unchanged.
+
+Final Chromium-enabled suite after follow-up #2: **585 passed, 2 skipped** in 189.46 seconds. The immediately preceding branch baseline was 577 passed, 2 skipped (the earlier reported 570 was before follow-up #1). The two skipped cases require the separate public-search opt-in. `git diff --stat main -- app/browser_navigation.py app/browser_security.py app/browser_research.py` is empty. The query-continuation fix and old-argument retry guidance are in `6dd249d` and `7aefea4`. The Gemini/launcher and playlist queue behavior has not been rechecked live.

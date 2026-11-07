@@ -116,14 +116,14 @@ Play the second one
 
 The assistant uses YouTube Data API metadata; it does not inspect or summarize video content. Latest uploads can include Shorts. The default destination is a Chrome **YouTube app window**; say “in Brave” to use Brave. Opening a video requests playback but JARVIS cannot observe or control it. Playlist playback uses a watch URL with a playlist parameter; the playlist queue behavior has not yet been verified in this project.
 
-Channel and ordered listing references live only in the current session. Opening a different channel clears the previous lists; references expire after 10 turns without YouTube activity. Single-token names try the handle endpoint first. Ambiguous search results include available handles and subscriber counts; reply with a number to select a channel. Candidate choices expire after 10 turns. Name search uses YouTube search quota. The app window opens a new window for each launch.
+Channel and ordered listing references live only in the current session. Opening a different channel clears the previous lists; references expire after 10 turns without YouTube activity. Single-token names try the handle endpoint first. Playlist-name requests use a cached title search, capped at ten API pages. Ambiguous channel search results include available handles and subscriber counts; reply with a number to select a channel. Candidate choices expire after 10 turns. Name search uses YouTube search quota. The app window opens a new window for each launch.
 
 | Conversational tool | Purpose |
 | --- | --- |
 | `youtube_open_channel` | Resolve by handle, name, channel ID, or a numbered candidate and open a channel |
 | `youtube_channel_latest_video` | Retrieve latest upload metadata |
 | `youtube_list_playlists` | List the current channel's playlists |
-| `youtube_play` | Open a video or playlist by ID or recent reference |
+| `youtube_play` | Open by `kind` (video or playlist) and `ref`; use `open_in` only for an explicitly requested destination |
 
 ## Registered tools
 
@@ -139,4 +139,4 @@ Channel and ordered listing references live only in the current session. Opening
 
 The CLI banner reports V0.1; V0 is an incremental project rather than a published release. For the real-browser regression suite, run `$env:JARVIS_TEST_REAL_BROWSER="1"; python -m pytest -q`. Public-search tests have a separate opt-in. See [known issues](docs/KNOWN_ISSUES.md) for the unverified playlist queue and other limitations.
 
-Latest Chromium-enabled regression on the YouTube branch: **577 passed, 2 skipped**. The two skipped tests require the separate public-search opt-in; see [REPORT.md](REPORT.md) for the main baseline and verification details.
+Latest Chromium-enabled regression on the YouTube branch: **585 passed, 2 skipped**. The two skipped tests require the separate public-search opt-in; see [REPORT.md](REPORT.md) for the main baseline and verification details.
