@@ -1,0 +1,10 @@
+# Known issues
+
+- **Playlist URL gate:** The `watch?v=...&list=...` form is implemented but its queue behavior in the YouTube app window is unverified. Manual command: `& "C:\Program Files\Google\Chrome\Application\chrome.exe" --app="https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLFsQleAWXsj_4yDeebiIADdH5FMayBiJo"`.
+- Agent-initiated desktop launching was blocked by automatic approval review; see `REPORT.md` for manual commands. The user separately verified Chrome app-window channel and video URLs.
+- Native tool selection depends on the provider. A deliberately incorrect browser tool proposal cannot be prevented by tool descriptions alone; guaranteeing that outcome would require routing or authorization changes outside this task.
+- The grant and research-scope reports are not yet reproduced end to end. The separate `codex/grant-bug-repro` branch records the available evidence and tests; the original CDP events and denied tool arguments are missing.
+- YouTube playlist listings are bounded to three API pages per fetch and ten displayed items per page. Counts beyond a continuation token are lower bounds, not exact totals.
+- Groq and OpenRouter with blank model IDs are skipped by provider construction; if fallback is disabled this can leave no provider. Cerebras is retired and not supported. Gemini's constructor handling is separate. Check model names and fallback settings in `.env`.
+- A mocked normal no-tool Ollama request made one `/api/chat` call; model switching may also send an unload request, and a missing model may trigger a fallback retry. A real server trace was not collected.
+- The full-registry test demonstrates both a successful YouTube tool selection and the fact that an intentionally incorrect provider can select a browser tool. Full malformed-response and failure-combination coverage remains incomplete; see `REPORT.md`.

@@ -124,3 +124,17 @@ Channel and ordered listing references live only in the current session. Opening
 | `youtube_channel_latest_video` | Retrieve latest upload metadata |
 | `youtube_list_playlists` | List the current channel's playlists |
 | `youtube_play` | Open a video or playlist by ID or recent reference |
+
+## Registered tools
+
+| Tool | Purpose |
+| --- | --- |
+| `weather`, `time`, `date`, `calculator`, `system_info` | Weather and local utilities |
+| `open_application` | Open an allowlisted application (Brave) |
+| `change_directory`, `list_directory`, `search_files`, `read_file` | Workspace navigation and reads |
+| `create_directory`, `create_file`, `write_file`, `copy_file`, `move_file`, `rename_file`, `delete_file` | Bounded filesystem changes, subject to policy |
+| `open_browser`, `open_url`, `search_web`, `get_current_page`, `get_page_content` | Controlled browser navigation and observation |
+| `youtube_search`, `youtube_inspect` | Existing video search and metadata inspection |
+| `youtube_open_channel`, `youtube_channel_latest_video`, `youtube_list_playlists`, `youtube_play` | Conversational channel and playback flow |
+
+The CLI banner reports V0.1; V0 is an incremental project rather than a published release. For the real-browser regression suite, run `$env:JARVIS_TEST_REAL_BROWSER="1"; python -m pytest -q`. Public-search tests have a separate opt-in. See [known issues](docs/KNOWN_ISSUES.md) for the unverified playlist queue and other limitations.
