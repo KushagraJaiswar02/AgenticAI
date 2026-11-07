@@ -11,8 +11,10 @@ class YouTubeState:
     last_playlists: list[tuple[str, str]] = field(default_factory=list)
     last_channel_candidates: list[tuple[str, str, str | None]] = field(default_factory=list)
     candidates_updated_at: int = 0
-    playlist_buffer: list[tuple[str, str, int | None]] = field(default_factory=list)
-    playlist_next_token: str | None = None
+    playlist_cache: list[tuple[str, str, int | None]] | None = None
+    playlist_truncated: bool = False
+    playlist_query: str = ""
+    playlist_offset: int = 0
     updated_at: int = 0
     turn: int = 0
 
@@ -27,6 +29,8 @@ class YouTubeState:
         self.last_channel_candidates.clear()
         self.last_videos.clear()
         self.last_playlists.clear()
-        self.playlist_buffer.clear()
-        self.playlist_next_token = None
+        self.playlist_cache = None
+        self.playlist_truncated = False
+        self.playlist_query = ""
+        self.playlist_offset = 0
         self.touch()

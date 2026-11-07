@@ -95,6 +95,7 @@ def _count(value: str | None) -> int | None:
 class _RequestBudget:
     deadline: float = field(default_factory=lambda: monotonic() + 15)
     calls: int = 0
+    max_calls: int = MAX_API_CALLS
 
     def remaining(self) -> float:
         research = active_research.get()
@@ -105,7 +106,7 @@ class _RequestBudget:
 
     def reserve(self) -> float:
         remaining = self.remaining()
-        if self.calls >= MAX_API_CALLS:
+        if self.calls >= self.max_calls:
             raise YouTubeError("request_limit", "YouTube request limit reached")
         self.calls += 1
         return remaining

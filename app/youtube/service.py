@@ -89,7 +89,9 @@ class YouTubeService:
     def playlists(self, channel, page_token=None):
         budget = _active_budget.get() or _RequestBudget()
         items, tokens, token = [], set(), page_token
-        for _ in range(3):
+        # Permit up to ten playlist pages while retaining the shared per-turn deadline and attempt accounting.
+        budget.max_calls = max(budget.max_calls, budget.calls + 10)
+        for _ in range(10):
             params = {"part": "snippet,contentDetails", "channelId": channel, "maxResults": 50}
             if token:
                 params["pageToken"] = token

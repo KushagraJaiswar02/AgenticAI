@@ -5,19 +5,22 @@ from app.tools import Tool, ToolExecutionResult
 from app.policy import RiskLevel
 from app.youtube_api import YouTubeError
 
+OpenIn = Literal["app", "brave"]
+
 
 class ChannelInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     handle_or_name: str | None = Field(default=None, min_length=1, max_length=100, description="Channel name or @handle for a new lookup; omit when using channel_id or candidate_ref.")
     channel_id: str | None = Field(default=None, pattern=r"^UC[A-Za-z0-9_-]{22}$", description="Exact channel ID, when known.")
     candidate_ref: str | int | None = Field(default=None, description="One-based candidate number or ordinal from the last ambiguous channel result.")
-    target: Literal["app", "brave"] | None = None
+    open_in: OpenIn = Field(default="app", description="Use brave only if the user explicitly requests Brave or the browser; otherwise omit.")
 
 
 class PlaylistInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     channel: str = "current"
     next_page: bool = False
+    query: str | None = Field(default=None, max_length=200, description="Words to match in playlist titles; use one call to find a playlist by name.")
 
 
 class CurrentInput(BaseModel):
@@ -56,46 +59,46 @@ class LatestTool(BaseYouTubeTool):
 
 class PlaylistsTool(BaseYouTubeTool):
     name = "youtube_list_playlists"
-    description = "List the current channel's playlists in numbered pages of ten. Set next_page=true when asked for more playlists. Do not use to play a playlist or search the web."
+    description = "List the current channel playlists. To find a playlist by name, call once with query; do not page repeatedly. Use next_page only when the user asks for more matches. Do not play a playlist."
     input_model = PlaylistInput
 
     def execute(self, arguments):
         try:
             self.current(arguments.channel)
-            if not arguments.next_page:
-                self.state.playlist_buffer.clear()
-                self.state.playlist_next_token = None
-                self.state.last_playlists.clear()
+            if self.state.playlist_cache is None:
                 items, token = self.service.playlists(self.state.current_channel_id)
-                self.state.playlist_buffer = [(item["id"], item["title"], item["video_count"]) for item in items]
-                self.state.playlist_next_token = token
-            elif not self.state.playlist_buffer and self.state.playlist_next_token:
-                self.state.last_playlists.clear()
-                items, token = self.service.playlists(self.state.current_channel_id, self.state.playlist_next_token)
-                self.state.playlist_buffer = [(item["id"], item["title"], item["video_count"]) for item in items]
-                self.state.playlist_next_token = token
-            shown = self.state.playlist_buffer[:10]
-            del self.state.playlist_buffer[:10]
+                self.state.playlist_cache = [(item["id"], item["title"], item["video_count"]) for item in items]
+                self.state.playlist_truncated = bool(token)
+            query = (arguments.query or "").strip().casefold()
+            if not arguments.next_page or query != self.state.playlist_query:
+                self.state.playlist_offset = 0
+            self.state.playlist_query = query
+            tokens = query.split()
+            matched = [item for item in self.state.playlist_cache if all(token in item[1].casefold() for token in tokens)]
+            offset = self.state.playlist_offset
+            shown = matched[offset:offset + 10]
+            self.state.playlist_offset = offset + len(shown)
             self.state.last_playlists = [(identifier, title) for identifier, title, count in shown]
-            remaining = len(self.state.playlist_buffer)
-            more = bool(remaining or self.state.playlist_next_token)
-            message = (f"At least {remaining} more available." if self.state.playlist_next_token else f"{remaining} more available.") if more else ("No more playlists." if arguments.next_page else ("Playlists listed." if shown else "This channel has no playlists."))
-            return ToolExecutionResult(True, {"playlists": [{"number": i, "id": identifier, "title": title, "video_count": count} for i, (identifier, title, count) in enumerate(shown, 1)], "message": message, "has_more": more})
+            remaining = len(matched) - self.state.playlist_offset
+            message = (f"{remaining} more matches available." if remaining else ("Playlists listed." if shown else "No matching playlists."))
+            if self.state.playlist_truncated:
+                message += " Results are limited to the first 10 API pages; more may exist."
+            return ToolExecutionResult(True, {"playlists": [{"number": i, "id": identifier, "title": title, "video_count": count} for i, (identifier, title, count) in enumerate(shown, 1)], "total_matches": len(matched), "message": message, "has_more": remaining > 0, "truncated": self.state.playlist_truncated})
         except YouTubeError as error:
             return self.fail(error)
 
 class PlayInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    target: Literal["video", "playlist"]
-    ref: str = Field(min_length=1, max_length=128)
-    destination: Literal["app", "brave"] | None = None
+    kind: Literal["video", "playlist"] = Field(description="Whether the requested item is a video or a playlist.")
+    ref: str | int = Field(description="Video or playlist ID, latest, or a one-based listing number.")
+    open_in: OpenIn = Field(default="app", description="Use brave only if the user explicitly requests Brave or the browser; otherwise omit.")
 
 
-def _open(url, destination, *, video=False):
+def _open(url, open_in, *, tool_name, video=False):
     from app.youtube.launcher import launch
-    chosen = destination or "app"
+    chosen = open_in or "app"
     try:
-        launch(url, chosen)
+        launch(url, chosen, tool_name=tool_name)
     except OSError as error:
         return ToolExecutionResult(False, error=f"Could not open requested destination: {error}")
     label = "YouTube app window" if chosen == "app" else "Brave"
@@ -105,7 +108,7 @@ def _open(url, destination, *, video=False):
 
 class OpenChannelTool(BaseYouTubeTool):
     name = "youtube_open_channel"
-    description = "Open a YouTube channel: provide exactly one of handle_or_name, channel_id, or candidate_ref. After an ambiguous channel result, ask which candidate and call youtube_open_channel again with candidate_ref (e.g. 1 or second one), never youtube_play. target is app or brave; omit for the default. Do not use web search."
+    description = "Open a YouTube channel: provide exactly one of handle_or_name, channel_id, or candidate_ref. After an ambiguous channel result, ask which candidate and call youtube_open_channel again with candidate_ref (e.g. 1 or second one), never youtube_play. Set open_in to brave only if the user explicitly requests Brave or the browser; otherwise omit open_in. Do not use web search."
     input_model = ChannelInput
     risk_level = RiskLevel.LOW
 
@@ -134,7 +137,7 @@ class OpenChannelTool(BaseYouTubeTool):
                 self.state.last_channel_candidates = [(item["channel_id"], item.get("title") or "", item.get("handle")) for item in channel["candidates"]]
                 self.state.candidates_updated_at = self.state.turn
                 return ToolExecutionResult(True, channel)
-            result = _open(channel_url(channel["channel_id"]), arguments.target)
+            result = _open(channel_url(channel["channel_id"]), arguments.open_in, tool_name=self.name)
             if result.success:
                 self.state.set_channel(channel["channel_id"], channel["title"], channel["uploads"])
                 result.data.update({"channel_id": channel["channel_id"], "title": channel["title"]})
@@ -145,7 +148,7 @@ class OpenChannelTool(BaseYouTubeTool):
 
 class PlayTool(BaseYouTubeTool):
     name = "youtube_play"
-    description = "Open a YouTube video or playlist by validated ID, latest video, or a one-based position from the last listing. Use playlist for 'that playlist'; ask if ambiguous. Do not promise playback control."
+    description = "Open a video or playlist using kind=video or kind=playlist and ref (ID, latest, or a one-based listing position). Set open_in to brave only if the user explicitly asks for Brave or the browser; otherwise omit open_in. Ask if ambiguous; do not promise playback control."
     input_model = PlayInput
     risk_level = RiskLevel.LOW
 
@@ -153,11 +156,11 @@ class PlayTool(BaseYouTubeTool):
         from app.youtube.launcher import video_url
         from app.youtube_identity import VIDEO_ID
         from app.youtube.service import PLAYLIST
-        ref = arguments.ref.strip().lower()
+        ref = str(arguments.ref).strip().lower()
         ordinals = {"first": "1", "first one": "1", "second": "2", "second one": "2", "third": "3", "third one": "3"}
         ref = ordinals.get(ref.removeprefix("the "), ref)
-        values = self.state.last_videos if arguments.target == "video" else self.state.last_playlists
-        if ref == "latest" and arguments.target != "video":
+        values = self.state.last_videos if arguments.kind == "video" else self.state.last_playlists
+        if ref == "latest" and arguments.kind != "video":
             return ToolExecutionResult(False, error="Which playlist do you mean? Specify a number or ID.")
         if ref in {"latest", "that", "that playlist", "that video"} or ref.isdigit():
             if not self.state.current():
@@ -168,9 +171,9 @@ class PlayTool(BaseYouTubeTool):
             identifier = values[index][0]
             self.state.touch()
         else:
-            identifier = arguments.ref
+            identifier = str(arguments.ref)
         try:
-            if arguments.target == "video":
+            if arguments.kind == "video":
                 if not VIDEO_ID.fullmatch(identifier):
                     raise ValueError("Invalid video ID")
                 url = video_url(identifier)
@@ -179,6 +182,6 @@ class PlayTool(BaseYouTubeTool):
                     raise ValueError("Invalid playlist ID")
                 first = self.service.first_video(identifier)
                 url = video_url(first, identifier)
-            return _open(url, arguments.destination, video=True)
+            return _open(url, arguments.open_in, tool_name=self.name, video=True)
         except (YouTubeError, ValueError) as error:
             return ToolExecutionResult(False, error=str(error))
