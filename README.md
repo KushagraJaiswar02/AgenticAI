@@ -102,3 +102,25 @@ python -m app.provider_health
 ```
 
 The application code lives in [`app/`](app/), tests in [`tests/`](tests/), and design notes in [`docs/`](docs/). Useful starting points are the [architecture](docs/ARCHITECTURE.md), [development guide](docs/DEVELOPMENT.md), and [roadmap](docs/ROADMAP.md). Some design documents describe planned capabilities as well as implemented ones.
+
+### Conversational channel flow
+
+With `YOUTUBE_DATA_API_KEY` configured, you can open a channel and refer to it in later turns:
+
+```text
+Open @YouTube channel
+Tell me about their latest video
+What playlists does it have?
+Play the second one
+```
+
+The assistant uses YouTube Data API metadata; it does not inspect or summarize video content. Latest uploads can include Shorts. The default destination is a Chrome **YouTube app window**; say “in Brave” to use Brave. Opening a video requests playback but JARVIS cannot observe or control it. Playlist playback uses a watch URL with a playlist parameter; the playlist queue behavior has not yet been verified in this project.
+
+Channel and ordered listing references live only in the current session. Opening a different channel clears the previous lists; references expire after 10 turns without YouTube activity. Ambiguous channel names require a choice and use YouTube search quota. The app window opens a new window for each launch.
+
+| Conversational tool | Purpose |
+| --- | --- |
+| `youtube_open_channel` | Resolve and open a channel |
+| `youtube_channel_latest_video` | Retrieve latest upload metadata |
+| `youtube_list_playlists` | List the current channel's playlists |
+| `youtube_play` | Open a video or playlist by ID or recent reference |
