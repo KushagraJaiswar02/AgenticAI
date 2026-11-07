@@ -1,0 +1,25 @@
+"""Session-local YouTube references; never stores credentials or API responses."""
+from dataclasses import dataclass, field
+
+
+@dataclass
+class YouTubeState:
+    current_channel_id: str | None = None
+    current_channel_title: str | None = None
+    uploads_playlist_id: str | None = None
+    last_videos: list[tuple[str, str]] = field(default_factory=list)
+    last_playlists: list[tuple[str, str]] = field(default_factory=list)
+    updated_at: int = 0
+    turn: int = 0
+
+    def touch(self):
+        self.updated_at = self.turn
+
+    def current(self):
+        return bool(self.current_channel_id and self.turn - self.updated_at <= 10)
+
+    def set_channel(self, identifier, title, uploads):
+        self.current_channel_id, self.current_channel_title, self.uploads_playlist_id = identifier, title, uploads
+        self.last_videos.clear()
+        self.last_playlists.clear()
+        self.touch()

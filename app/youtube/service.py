@@ -1,0 +1,103 @@
+"""Read-only channel and playlist operations on the bounded YouTube client."""
+import logging
+import re
+
+from pydantic import BaseModel, ConfigDict, Field
+from app.youtube_api import YouTubeError, _RequestBudget, _active_budget
+
+log = logging.getLogger("jarvis.youtube")
+CHANNEL = re.compile(r"UC[A-Za-z0-9_-]{22}\Z")
+PLAYLIST = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{1,127}\Z")
+
+
+class Page(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    items: list[dict] = Field(max_length=50)
+    nextPageToken: str | None = Field(default=None, max_length=1024)
+
+
+class YouTubeService:
+    def __init__(self, api):
+        self.api = api
+
+    def get(self, endpoint, params, budget):
+        with self.api._client() as client:
+            return self.api._get(client, endpoint, params, Page, budget)
+
+    def resolve(self, name):
+        budget = _active_budget.get() or _RequestBudget()
+        if CHANNEL.fullmatch(name):
+            page = self.get("channels", {"part": "snippet,contentDetails", "id": name}, budget)
+            candidates = page.items
+        elif name.startswith("@"):
+            page = self.get("channels", {"part": "snippet,contentDetails", "forHandle": name}, budget)
+            candidates = page.items
+        else:
+            page = self.get("search", {"part": "snippet", "type": "channel", "q": name, "maxResults": 10}, budget)
+            candidates = [{"id": item.get("snippet", {}).get("channelId"), "snippet": item.get("snippet", {})} for item in page.items]
+        candidates = [item for item in candidates if isinstance(item.get("id"), str) and CHANNEL.fullmatch(item["id"]) and isinstance(item.get("snippet"), dict)]
+        if not candidates:
+            raise YouTubeError("not_found", "No matching YouTube channel found.")
+        if len(candidates) > 1:
+            return {"candidates": [{"channel_id": x["id"], "title": x["snippet"].get("title", "")} for x in candidates], "message": "Multiple channels found; ask the user which one."}
+        item = candidates[0]
+        if not name.startswith("@") and not CHANNEL.fullmatch(name):
+            page = self.get("channels", {"part": "snippet,contentDetails", "id": item["id"]}, budget)
+            if not page.items:
+                raise YouTubeError("not_found", "Channel is unavailable.")
+            item = page.items[0]
+        uploads = item.get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads", "")
+        if not CHANNEL.fullmatch(str(item.get("id", ""))) or not PLAYLIST.fullmatch(str(uploads)):
+            raise YouTubeError("invalid_response", "YouTube returned invalid channel data.")
+        return {"channel_id": item["id"], "title": str(item.get("snippet", {}).get("title", "")), "uploads": uploads}
+
+    def latest(self, uploads):
+        budget = _active_budget.get() or _RequestBudget()
+        page = self.get("playlistItems", {"part": "contentDetails", "playlistId": uploads, "maxResults": 1}, budget)
+        if not page.items:
+            raise YouTubeError("no_videos", "This channel has no available videos.")
+        identifier = page.items[0].get("contentDetails", {}).get("videoId", "")
+        from app.youtube_identity import VIDEO_ID
+        if not VIDEO_ID.fullmatch(identifier):
+            raise YouTubeError("invalid_response", "YouTube returned an invalid video ID.")
+        # Use the same request budget for the existing metadata operation.
+        token = _active_budget.set(budget)
+        try:
+            metadata = self.api.metadata([identifier]).get(identifier)
+        finally:
+            _active_budget.reset(token)
+        if not metadata:
+            raise YouTubeError("no_videos", "Latest video metadata is unavailable.")
+        duration = metadata.get("duration") or ""
+        match = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", duration)
+        seconds = sum(int(v or 0) * scale for v, scale in zip(match.groups(), (3600, 60, 1))) if match else None
+        return {"video_id": identifier, "title": metadata.get("title"), "published_at": metadata.get("published_at"), "duration": duration, "views": metadata.get("view_count"), "likes": metadata.get("like_count"), "description_excerpt": (metadata.get("description") or "")[:1000], "looks_like_short": seconds <= 60 if seconds is not None else None}
+
+    def playlists(self, channel):
+        budget = _active_budget.get() or _RequestBudget()
+        items, tokens, token = [], set(), None
+        for _ in range(3):
+            params = {"part": "snippet,contentDetails", "channelId": channel, "maxResults": 50}
+            if token:
+                params["pageToken"] = token
+            page = self.get("playlists", params, budget)
+            for item in page.items:
+                identifier = item.get("id", "")
+                if isinstance(identifier, str) and PLAYLIST.fullmatch(identifier):
+                    items.append({"id": identifier, "title": str(item.get("snippet", {}).get("title", "")), "video_count": item.get("contentDetails", {}).get("itemCount")})
+            token = page.nextPageToken
+            if not token or token in tokens:
+                break
+            tokens.add(token)
+        return items
+
+
+    def first_video(self, playlist):
+        from app.youtube_identity import VIDEO_ID
+        page = self.get("playlistItems", {"part": "contentDetails", "playlistId": playlist, "maxResults": 1}, _active_budget.get() or _RequestBudget())
+        if not page.items:
+            raise YouTubeError("no_videos", "This playlist has no available videos.")
+        identifier = page.items[0].get("contentDetails", {}).get("videoId", "")
+        if not isinstance(identifier, str) or not VIDEO_ID.fullmatch(identifier):
+            raise YouTubeError("invalid_response", "YouTube returned an invalid video ID.")
+        return identifier

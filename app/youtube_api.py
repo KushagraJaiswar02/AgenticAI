@@ -1,6 +1,7 @@
 """Bounded read-only access to the official YouTube Data API."""
 
 import json
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -163,6 +164,7 @@ class YouTubeAPI:
     def _get(self, client: httpx.Client, endpoint: str, params: dict, schema, budget: _RequestBudget):
         for attempt in range(2):
             remaining = budget.reserve()
+            logging.getLogger("jarvis.youtube").info("YouTube API %s estimated quota units: %s", endpoint, 100 if endpoint == "search" else 1)
             try:
                 with client.stream("GET", endpoint, params=params,
                                    timeout=httpx.Timeout(min(5, remaining), connect=min(3, remaining))) as response:
