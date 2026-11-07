@@ -139,4 +139,13 @@ Channel and ordered listing references live only in the current session. Opening
 
 The CLI banner reports V0.1; V0 is an incremental project rather than a published release. For the real-browser regression suite, run `$env:JARVIS_TEST_REAL_BROWSER="1"; python -m pytest -q`. Public-search tests have a separate opt-in. See [known issues](docs/KNOWN_ISSUES.md) for the unverified playlist queue and other limitations.
 
-Latest Chromium-enabled regression on the YouTube branch: **585 passed, 2 skipped**. The two skipped tests require the separate public-search opt-in; see [REPORT.md](REPORT.md) for the main baseline and verification details.
+Latest Chromium-enabled regression on the YouTube branch: **592 passed, 2 skipped**. The two skipped tests require the separate public-search opt-in; see [REPORT.md](REPORT.md) for the main baseline and verification details.
+
+
+To replay a multi-turn phrase file in one session and print audited tool events per turn:
+
+```powershell
+python scripts/run_prompt.py --script tests/data/youtube_phrases
+```
+
+This uses the configured provider and can launch applications. A single prompt can be passed as the positional argument. Daily-quota cooldowns and short rate-limit cooldowns are held in memory and reset when JARVIS restarts.

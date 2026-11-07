@@ -14,3 +14,5 @@
 
 - A malformed Gemini textual function call is rejected rather than displayed. The current provider-failure path does not safely retry it as a native tool call; the user may need to repeat the request.
 - Non-browser tool continuations remain pinned to their original provider even after a recoverable daily-quota error; failover remains report-only.
+
+- The cause of the reported Groq 400 is unconfirmed: the original provider error details and request shape were not available in this workspace. New 400 diagnostics log request structure, not message text or tool arguments.
