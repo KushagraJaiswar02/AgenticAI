@@ -20,7 +20,7 @@ def setup():
 def test_latest_and_playlists_store_order():
     state, service = setup()
     service.latest.return_value = {'video_id': VID, 'title': 'Video'}
-    service.playlists.return_value = [{'id': PID, 'title': 'List', 'video_count': 2}]
+    service.playlists.return_value = ([{'id': PID, 'title': 'List', 'video_count': 2}], None)
     assert LatestTool(service, state).call({}).success
     assert PlaylistsTool(service, state).call({}).success
     assert state.last_videos == [(VID, 'Video')]
@@ -92,7 +92,7 @@ def test_multiturn_native_flow_and_no_browser_calls():
     service = Mock()
     service.resolve.return_value = {'channel_id': CID, 'title': 'Channel', 'uploads': PID}
     service.latest.return_value = {'video_id': VID, 'title': 'Video'}
-    service.playlists.return_value = [{'id': PID, 'title': 'List', 'video_count': 1}]
+    service.playlists.return_value = ([{'id': PID, 'title': 'List', 'video_count': 1}], None)
     service.first_video.return_value = VID
     calls = [('youtube_open_channel', {'handle_or_name': '@channel'}), ('youtube_channel_latest_video', {}), ('youtube_list_playlists', {}), ('youtube_play', {'target': 'playlist', 'ref': 'that playlist'})]
     provider = FakeLLMProvider([response for name, args in calls for response in (LLMResponse(tool_call=ToolCall(name, args)), LLMResponse(text='Done'))])
@@ -131,3 +131,17 @@ def test_second_one_ordinal_and_untrusted_url():
     service.first_video.assert_called_once_with('PLsecond')
     with pytest.raises(ValueError):
         launch('https://www.youtube.com/watch?v=abcdefghijk&list=--flag', 'app')
+
+
+def test_pagination_shows_ten_and_replaces_visible_indexes():
+    state, service = setup()
+    items = [{'id': f'PL{i:03}', 'title': f'List {i}', 'video_count': i} for i in range(23)]
+    service.playlists.return_value = (items, 'next-token')
+    tool = PlaylistsTool(service, state)
+    first = tool.call({})
+    assert len(first.data['playlists']) == 10
+    assert first.data['has_more'] and 'more available' in first.data['message']
+    second = tool.call({'next_page': True})
+    assert second.data['playlists'][0]['id'] == 'PL010'
+    assert state.last_playlists[0][0] == 'PL010'
+    assert len(second.data['playlists']) == 10

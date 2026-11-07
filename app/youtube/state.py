@@ -9,6 +9,8 @@ class YouTubeState:
     uploads_playlist_id: str | None = None
     last_videos: list[tuple[str, str]] = field(default_factory=list)
     last_playlists: list[tuple[str, str]] = field(default_factory=list)
+    playlist_buffer: list[tuple[str, str, int | None]] = field(default_factory=list)
+    playlist_next_token: str | None = None
     updated_at: int = 0
     turn: int = 0
 
@@ -22,4 +24,6 @@ class YouTubeState:
         self.current_channel_id, self.current_channel_title, self.uploads_playlist_id = identifier, title, uploads
         self.last_videos.clear()
         self.last_playlists.clear()
+        self.playlist_buffer.clear()
+        self.playlist_next_token = None
         self.touch()

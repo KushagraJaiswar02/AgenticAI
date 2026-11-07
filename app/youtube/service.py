@@ -73,9 +73,9 @@ class YouTubeService:
         seconds = sum(int(v or 0) * scale for v, scale in zip(match.groups(), (3600, 60, 1))) if match else None
         return {"video_id": identifier, "title": metadata.get("title"), "published_at": metadata.get("published_at"), "duration": duration, "views": metadata.get("view_count"), "likes": metadata.get("like_count"), "description_excerpt": (metadata.get("description") or "")[:1000], "looks_like_short": seconds <= 60 if seconds is not None else None}
 
-    def playlists(self, channel):
+    def playlists(self, channel, page_token=None):
         budget = _active_budget.get() or _RequestBudget()
-        items, tokens, token = [], set(), None
+        items, tokens, token = [], set(), page_token
         for _ in range(3):
             params = {"part": "snippet,contentDetails", "channelId": channel, "maxResults": 50}
             if token:
@@ -89,8 +89,7 @@ class YouTubeService:
             if not token or token in tokens:
                 break
             tokens.add(token)
-        return items
-
+        return items, token
 
     def first_video(self, playlist):
         from app.youtube_identity import VIDEO_ID

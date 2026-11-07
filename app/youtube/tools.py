@@ -12,6 +12,12 @@ class ChannelInput(BaseModel):
     target: Literal["app", "brave"] | None = None
 
 
+class PlaylistInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    channel: str = "current"
+    next_page: bool = False
+
+
 class CurrentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     channel: str = "current"
@@ -47,15 +53,30 @@ class LatestTool(BaseYouTubeTool):
 
 class PlaylistsTool(BaseYouTubeTool):
     name = "youtube_list_playlists"
-    description = "List the current channel's playlists in numbered order. Do not use to play a playlist or search the web."
-    input_model = CurrentInput
+    description = "List the current channel's playlists in numbered pages of ten. Set next_page=true when asked for more playlists. Do not use to play a playlist or search the web."
+    input_model = PlaylistInput
 
     def execute(self, arguments):
         try:
             self.current(arguments.channel)
-            playlists = self.service.playlists(self.state.current_channel_id)
-            self.state.last_playlists = [(p["id"], p["title"]) for p in playlists]
-            return ToolExecutionResult(True, {"playlists": [{"number": i, **item} for i, item in enumerate(playlists, 1)], "message": "Playlists listed." if playlists else "This channel has no playlists."})
+            if not arguments.next_page:
+                self.state.playlist_buffer.clear()
+                self.state.playlist_next_token = None
+                self.state.last_playlists.clear()
+                items, token = self.service.playlists(self.state.current_channel_id)
+                self.state.playlist_buffer = [(item["id"], item["title"], item["video_count"]) for item in items]
+                self.state.playlist_next_token = token
+            elif not self.state.playlist_buffer and self.state.playlist_next_token:
+                items, token = self.service.playlists(self.state.current_channel_id, self.state.playlist_next_token)
+                self.state.playlist_buffer = [(item["id"], item["title"], item["video_count"]) for item in items]
+                self.state.playlist_next_token = token
+            shown = self.state.playlist_buffer[:10]
+            del self.state.playlist_buffer[:10]
+            self.state.last_playlists = [(identifier, title) for identifier, title, count in shown]
+            remaining = len(self.state.playlist_buffer)
+            more = bool(remaining or self.state.playlist_next_token)
+            message = (f"At least {remaining} more available." if self.state.playlist_next_token else f"{remaining} more available.") if more else ("No more playlists." if arguments.next_page else ("Playlists listed." if shown else "This channel has no playlists."))
+            return ToolExecutionResult(True, {"playlists": [{"number": i, "id": identifier, "title": title, "video_count": count} for i, (identifier, title, count) in enumerate(shown, 1)], "message": message, "has_more": more})
         except YouTubeError as error:
             return self.fail(error)
 
@@ -72,13 +93,7 @@ def _open(url, destination, *, video=False):
     try:
         launch(url, chosen)
     except OSError as error:
-        if destination is not None:
-            return ToolExecutionResult(False, error=f"Could not open requested destination: {error}")
-        try:
-            launch(url, "brave")
-        except OSError as fallback_error:
-            return ToolExecutionResult(False, error=f"Could not open YouTube app window or Brave: {fallback_error}")
-        return ToolExecutionResult(True, {"message": "YouTube app window unavailable; opened in Brave."})
+        return ToolExecutionResult(False, error=f"Could not open requested destination: {error}")
     label = "YouTube app window" if chosen == "app" else "Brave"
     return ToolExecutionResult(True, {"message": f"Opened in {label}." + (" Playback should start automatically." if video else "")})
 
@@ -116,7 +131,7 @@ class PlayTool(BaseYouTubeTool):
         from app.youtube.service import PLAYLIST
         ref = arguments.ref.strip().lower()
         ordinals = {"first": "1", "first one": "1", "second": "2", "second one": "2", "third": "3", "third one": "3"}
-        ref = ordinals.get(ref, ref)
+        ref = ordinals.get(ref.removeprefix("the "), ref)
         values = self.state.last_videos if arguments.target == "video" else self.state.last_playlists
         if ref == "latest" and arguments.target != "video":
             return ToolExecutionResult(False, error="Which playlist do you mean? Specify a number or ID.")
