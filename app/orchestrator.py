@@ -798,6 +798,8 @@ class Orchestrator:
                 for option in schema.get("anyOf", []):
                     choices += option.get("enum", [])
                 expected = "allowed values: " + ", ".join(str(v) for v in choices) if choices else "expected type: " + str(expected_schema.get("properties", {}).get(field, {}).get("type", "unknown"))
+                if tool_call.name == "youtube_play" and field in {"target", "destination"}:
+                    expected = "unexpected field; use kind (video or playlist) and open_in (app or brave)"
                 value = tool_call.arguments.get(field)
                 received_type = type(value).__name__ if field in tool_call.arguments else "missing"
                 issues.append({"field": field, "expected": expected, "received_type": received_type})

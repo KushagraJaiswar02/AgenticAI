@@ -325,6 +325,10 @@ def test_swapped_enums_give_allowed_values_and_received_types():
     assert 'app' in payload['error'] and 'brave' in payload['error']
     assert all(i['received_type'] == 'str' for i in payload['issues'])
     assert 'received type' in payload['error']
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_play', {'target': 'brave', 'destination': 'playlist', 'ref': 2})), LLMResponse(text='Please clarify')])
+    Orchestrator(provider, ToolRegistry([PlayTool(service, state)])).process('play the second one')
+    message = provider.calls[1].tool_result['error']
+    assert all(word in message for word in ('kind', 'open_in', 'video', 'playlist', 'app', 'brave'))
 
 
 def test_three_calls_per_tool_per_turn():
