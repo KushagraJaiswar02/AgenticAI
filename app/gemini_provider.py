@@ -14,6 +14,7 @@ from app.browser_observation import browser_summary_input
 from app.config import Settings
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
+from app.request_shape import gemini_shape
 from app.research_budget import ResearchLimitReached, active_research, research_timeout
 
 
@@ -119,7 +120,9 @@ class GeminiProvider(LLMProvider):
         except ResearchLimitReached:
             raise
         except Exception as exc:
-            raise LLMProviderError("Gemini request failed") from exc
+            error = LLMProviderError("Gemini request failed")
+            error.request_shape = gemini_shape(contents, [] if observation_only else tools)
+            raise error from exc
 
         call = self._extract_tool_call(response, tools)
         if call is not None:

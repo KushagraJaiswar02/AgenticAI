@@ -9,6 +9,7 @@ from typing import Any
 from app.browser_observation import browser_summary_input
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
+from app.request_shape import chat_shape
 from app.research_budget import ResearchLimitReached, active_research, research_timeout
 
 
@@ -85,7 +86,9 @@ class ChatCompletionProvider(LLMProvider):
         except (InvalidProviderResponseError, ResearchLimitReached):
             raise
         except Exception as exc:
-            raise LLMProviderError(f"{self.provider_name} request failed") from exc
+            error = LLMProviderError(f"{self.provider_name} request failed")
+            error.request_shape = chat_shape(payload["messages"], payload.get("tools"))
+            raise error from exc
         model = getattr(response, "model", None)
         if continuation and turn.backend_model and model and model != turn.backend_model:
             raise InvalidProviderResponseError(f"{self.provider_name} changed models during tool continuation")

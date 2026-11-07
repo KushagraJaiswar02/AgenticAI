@@ -16,6 +16,7 @@ from app.config import Settings
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
 from app.model_router import ModelRouter
+from app.request_shape import chat_shape
 from app.research_budget import ResearchLimitReached, active_research, research_timeout
 
 
@@ -184,7 +185,9 @@ class OllamaProvider(LLMProvider):
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status == 404:
                 raise LLMProviderError(f"Requested Ollama model is unavailable: {selected_model}", model=selected_model) from exc
-            raise LLMProviderError("Ollama request failed", model=selected_model) from exc
+            error = LLMProviderError("Ollama request failed", model=selected_model)
+            error.request_shape = chat_shape(payload["messages"], payload.get("tools"))
+            raise error from exc
 
         message = data.get("message") if isinstance(data, dict) else None
         if not isinstance(message, dict):

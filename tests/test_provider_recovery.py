@@ -282,3 +282,58 @@ def test_successful_browser_continuation_stays_pinned_to_gemini():
     assert calls.call_count == 3
     assert backend.navigate.call_count == backend.read_page.call_count == 1
     backup_call.assert_not_called()
+
+
+def test_daily_quota_cooldown_expires_with_fake_clock(caplog):
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse
+    clock = [1000.0]
+    primary, primary_call = gemini(quota(), types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(role='model', parts=[types.Part.from_text(text='primary')]))]))
+    backup = FakeLLMProvider([LLMResponse(text='backup'), LLMResponse(text='backup')])
+    manager = ProviderManager([('gemini', primary), ('backup', backup)], clock=lambda: clock[0])
+    with caplog.at_level(logging.INFO):
+        assert manager.generate('first').text == 'backup'
+        assert manager.generate('second').text == 'backup'
+        clock[0] += 125
+        assert manager.generate('third').text == 'primary'
+    assert primary_call.call_count == 2
+    assert sum('skipping gemini until' in record.message for record in caplog.records) == 1
+
+
+def test_rate_limit_without_retry_cools_for_sixty_seconds():
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse
+    now = [1000.0]
+    primary, primary_call = gemini(http_error(429), types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(role='model', parts=[types.Part.from_text(text='back')]))]))
+    backup = FakeLLMProvider([LLMResponse(text='backup'), LLMResponse(text='backup')])
+    manager = ProviderManager([('gemini', primary), ('backup', backup)], clock=lambda: now[0])
+    assert manager.generate('first').text == 'backup'
+    now[0] += 59
+    assert manager.generate('second').text == 'backup'
+    now[0] += 1
+    assert manager.generate('third').text == 'back'
+    assert primary_call.call_count == 2
+
+
+def test_groq_400_logs_actual_shape_without_content(caplog):
+    provider, create = chat(GroqProvider, http_error(400))
+    manager = ProviderManager([('groq', provider)])
+    tool = ToolDefinition('lookup', 'private-description', {'type': 'object', 'properties': {'city': {'type': 'string'}}, 'required': ['city']})
+    with caplog.at_level(logging.INFO), pytest.raises(ProviderUnavailableError):
+        manager.generate('private-prompt-echo', tools=[tool], conversation=[ConversationMessage('assistant', 'private markdown table')])
+    assert 'actual chat request' in caplog.text and 'message_count' in caplog.text
+    assert 'lookup' in caplog.text and 'city' in caplog.text
+    assert 'private-prompt-echo' not in caplog.text and 'private markdown table' not in caplog.text and 'private-description' not in caplog.text
+    assert create.call_count == 1
+
+
+def test_request_shape_matches_tool_result_ids_without_logging_them():
+    from app.request_shape import chat_shape
+    messages = [
+        {'role': 'assistant', 'content': 'private', 'tool_calls': [{'id': 'secret-id'}]},
+        {'role': 'tool', 'tool_call_id': 'secret-id', 'content': 'secret result'},
+        {'role': 'tool', 'tool_call_id': 'wrong-id', 'content': 'secret result'},
+    ]
+    shape = chat_shape(messages, [])
+    assert shape['matched_tool_results'] == 1 and shape['unmatched_tool_results'] == 1
+    assert 'secret' not in str(shape) and 'wrong-id' not in str(shape)

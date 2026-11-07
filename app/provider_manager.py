@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from dataclasses import replace
+from datetime import datetime, timezone
 from threading import Lock
 from typing import Any, Callable
 
@@ -14,6 +15,7 @@ from app.config import Settings
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
 from app.provider_failures import RECOVERABLE, ProviderFailure, ProviderUnavailableError, classify_failure
+from app.request_shape import schema_shape
 from app.research_budget import ResearchLimitReached, active_research
 
 
@@ -33,11 +35,15 @@ class ProviderManager(LLMProvider):
         providers: list[tuple[str, LLMProvider]],
         *,
         logger: logging.Logger | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._providers = providers
         self._logger = logger or logging.getLogger("jarvis")
         self._owner_token = object()
         self._receipt_lock = Lock()
+        self._clock = clock or time.time
+        self._cooldowns: dict[str, float] = {}
+        self._cooldown_lock = Lock()
         self.provider = providers[0][0] if providers else None
 
     def generate(
@@ -81,6 +87,14 @@ class ProviderManager(LLMProvider):
             recovering = continuation and name != owner
             if recovering and recovery_prompt is None:
                 break
+            with self._cooldown_lock:
+                until = self._cooldowns.get(name, 0)
+                now = self._clock()
+                if until <= now:
+                    self._cooldowns.pop(name, None)
+            if until > now:
+                self._logger.info("skipping %s until %s", name, datetime.fromtimestamp(until, timezone.utc).isoformat())
+                continue
             if (budget := active_research.get()) is not None:
                 budget.reserve_provider()
             if not continuation or recovering:
@@ -141,6 +155,13 @@ class ProviderManager(LLMProvider):
                 failure = classify_failure(name, turn.model or getattr(provider, "_model", None), exc)
                 failures.append(failure)
                 self._log_failure(failure, exc, started, request_id)
+                delay = (failure.retry_after_seconds if failure.category == "daily_quota" else
+                         60 if failure.category == "rate_limit" and failure.retry_after_seconds is None else None)
+                if failure.status == 429 and delay is not None and delay > 0:
+                    with self._cooldown_lock:
+                        self._cooldowns[name] = max(self._cooldowns.get(name, 0), self._clock() + delay)
+                if failure.status == 400:
+                    self._log_request_shape(name, prompt, conversation, tools, turn, continuation, exc)
                 turn.provider_name = None
                 if continuation and not recovering:
                     if not browser_evidence or images or failure.category not in RECOVERABLE:
@@ -156,6 +177,23 @@ class ProviderManager(LLMProvider):
         if images and not eligible_provider:
             raise LLMProviderError("No configured provider supports image input; configure Ollama vision")
         raise ProviderUnavailableError(failures, recovering=recovery_prompt is not None) from None
+
+    def _log_request_shape(self, name, prompt, conversation, tools, turn, continuation, error):
+        # Log structure only: no message bodies, arguments, IDs, descriptions, or provider response text.
+        if continuation and turn is not None and turn.messages:
+            roles = [item.get("role", "unknown") if isinstance(item, dict) else getattr(item, "role", "unknown") for item in turn.messages]
+            roles.append("tool")
+        else:
+            roles = ["system"] + [item.role for item in conversation or [] if item.role in {"user", "assistant"}] + ["user"]
+        safe_roles = [role if role in {"system", "user", "assistant", "model", "tool"} else "unknown" for role in roles]
+        schemas = []
+        for tool in tools or []:
+            schema = tool.parameters or {}
+            schemas.append({"name": tool.name, "parameters": schema_shape(schema)})
+        shape = getattr(error, "request_shape", None) or {"roles": safe_roles, "message_count": len(safe_roles), "continuation": bool(continuation),
+                 "tool_call_result_pair": "native continuation" if continuation else "none", "tools": schemas,
+                 "source": "provider manager estimate"}
+        self._logger.info("provider=%s status=400 request_shape=%s", name, json.dumps(shape, ensure_ascii=True))
 
     @staticmethod
     def _browser_summary_prompt(prompt: str, evidence: dict[str, Any]) -> str:
