@@ -44,6 +44,7 @@ class LatestTool(BaseYouTubeTool):
     def execute(self, arguments):
         try:
             self.current(arguments.channel)
+            self.state.last_videos.clear()
             video = self.service.latest(self.state.uploads_playlist_id)
             self.state.last_videos = [(video["video_id"], video.get("title") or "")]
             return ToolExecutionResult(True, video)
@@ -67,6 +68,7 @@ class PlaylistsTool(BaseYouTubeTool):
                 self.state.playlist_buffer = [(item["id"], item["title"], item["video_count"]) for item in items]
                 self.state.playlist_next_token = token
             elif not self.state.playlist_buffer and self.state.playlist_next_token:
+                self.state.last_playlists.clear()
                 items, token = self.service.playlists(self.state.current_channel_id, self.state.playlist_next_token)
                 self.state.playlist_buffer = [(item["id"], item["title"], item["video_count"]) for item in items]
                 self.state.playlist_next_token = token
