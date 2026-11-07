@@ -69,7 +69,7 @@ class PlaylistsTool(BaseYouTubeTool):
                 items, token = self.service.playlists(self.state.current_channel_id)
                 self.state.playlist_cache = [(item["id"], item["title"], item["video_count"]) for item in items]
                 self.state.playlist_truncated = bool(token)
-            query = (arguments.query or "").strip().casefold()
+            query = self.state.playlist_query if arguments.query is None and arguments.next_page else (arguments.query or "").strip().casefold()
             if not arguments.next_page or query != self.state.playlist_query:
                 self.state.playlist_offset = 0
             self.state.playlist_query = query

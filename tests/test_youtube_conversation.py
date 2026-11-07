@@ -395,3 +395,16 @@ def test_plain_playlist_result_after_provider_failure():
     result = Orchestrator(provider, ToolRegistry([PlaylistsTool(service, state.youtube)]), state=state).process('find mortuary playlist')
     assert 'Mortuary Assistant' in result and 'Total matches: 1' in result
     assert '"playlists"' not in result and 'PLabcdef' not in result
+
+
+def test_query_next_page_preserves_filter():
+    state, service = setup()
+    items = [{'id': f'PL{i:03}', 'title': f'Mortuary {i}', 'video_count': 1} for i in range(12)]
+    items.append({'id': 'PLother', 'title': 'Other game', 'video_count': 1})
+    service.playlists.return_value = (items, None)
+    tool = PlaylistsTool(service, state)
+    assert tool.call({'query': 'mortuary'}).data['total_matches'] == 12
+    result = tool.call({'next_page': True})
+    assert result.data['total_matches'] == 12
+    assert [item['id'] for item in result.data['playlists']] == ['PL010', 'PL011']
+    assert service.playlists.call_count == 1
