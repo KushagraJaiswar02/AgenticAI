@@ -162,6 +162,7 @@ def run_research(
     generate: Callable[[str, str], str],
     destination: Callable[[str], tuple | None],
     finish: Callable[[ResearchState], str] | None = None,
+    on_state: Callable[[ResearchState], None] | None = None,
 ) -> str:
     """Plan once, traverse only eligible destinations, then synthesize once."""
     state = ResearchState(prompt, [Objective("Requested information")])
@@ -327,6 +328,8 @@ def run_research(
         state.stop_reason = str(exc)
     except ApplicationError:
         state.stop_reason = "a browser operation could not be completed under the current policy"
+    if on_state is not None:
+        on_state(state)
     return finish(state) if finish is not None else _finish(state, generate)
 
 

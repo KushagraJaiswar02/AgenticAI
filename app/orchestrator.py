@@ -127,6 +127,9 @@ class Orchestrator:
                     outcome = metrics.tool_outcome(tools, outcome)
                 elif outcome == "success" and any(c["status"] != "ok" for c in calls):
                     outcome = "partial"
+                research_outcome = ctx.get("research_outcome")
+                if outcome not in ("cancelled", "failed") and research_outcome in ("partial", "failed"):
+                    outcome = research_outcome
                 metrics.write(dict(type="task", task_id=ctx["id"], user_request=metrics.redact(user_message)[:300],
                     start_ts=start_ts, end_ts=metrics.now(), total_duration_ms=round((time.perf_counter()-started)*1000, 2),
                     llm_call_count=len(calls), tool_call_count=len(tools), total_tokens=sum(c["total_tokens"] or 0 for c in calls),
@@ -346,13 +349,19 @@ class Orchestrator:
                 response += "\n\nWeb research coverage was incomplete."
             return response
 
+        def record_research_state(state: ResearchState) -> None:
+            ctx = metrics.task.get()
+            if ctx is not None and (state.pending() or state.stop_reason != "all objectives have supporting excerpts"):
+                ctx["research_outcome"] = ("partial" if any(item.status == "supported" for item in state.objectives) else "failed")
+
         try:
             if transcript is not None:
                 if not web_prompt:
                     return finish_youtube()
                 return run_research(web_prompt, budget, execute=execute, generate=generate,
-                                    destination=self._navigation_destination, finish=finish_youtube)
-            return run_research(prompt, budget, execute=execute, generate=generate, destination=self._navigation_destination)
+                                    destination=self._navigation_destination, finish=finish_youtube, on_state=record_research_state)
+            return run_research(prompt, budget, execute=execute, generate=generate, destination=self._navigation_destination,
+                                on_state=record_research_state)
         finally:
             budget.finished = True
             active_research.reset(token)

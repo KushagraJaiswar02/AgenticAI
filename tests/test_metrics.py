@@ -141,6 +141,8 @@ def test_raising_logger_preserves_tool_and_task_result(log, monkeypatch):
     from app.orchestrator import Orchestrator
     from app.fake_provider import FakeLLMProvider
     from app.llm import LLMResponse
+    from app.browser_tools import create_browser_tools
+    from app.tools import ToolRegistry
     def fail(*args, **kwargs):
         raise OSError('disk full')
     monkeypatch.setattr(metrics, 'write', fail)
@@ -204,3 +206,25 @@ def test_task_answer_preview_is_redacted_and_limited(log, monkeypatch):
     assert Orchestrator(FakeLLMProvider(responses=[LLMResponse(text=answer)])).process('hi') == answer
     task = next(item for item in read(log) if item['type'] == 'task')
     assert task['final_answer_preview'] == ('[REDACTED] ' + 'a' * 600)[:500]
+
+
+@pytest.mark.parametrize(('statuses', 'reason', 'expected'), [
+    (['unresolved'], 'navigation attempt limit reached', 'failed'),
+    (['supported', 'unresolved'], 'navigation attempt limit reached', 'partial'),
+    (['supported'], 'all objectives have supporting excerpts', 'success'),
+])
+def test_research_task_outcome_uses_structured_coverage(log, monkeypatch, statuses, reason, expected):
+    from app.orchestrator import Orchestrator
+    from app.browser_research import Objective, ResearchState
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse
+    from app.browser_tools import create_browser_tools
+    from app.tools import ToolRegistry
+    def run(prompt, budget, **kwargs):
+        state = ResearchState(prompt, [Objective(str(i), status=status) for i, status in enumerate(statuses)], stop_reason=reason)
+        kwargs['on_state'](state)
+        return 'identical answer in every case'
+    monkeypatch.setattr('app.orchestrator.run_research', run)
+    result = Orchestrator(FakeLLMProvider([LLMResponse(text='unused')]), ToolRegistry(create_browser_tools())).process('Research something')
+    assert result == 'identical answer in every case'
+    assert next(item for item in read(log) if item['type'] == 'task')['outcome'] == expected
