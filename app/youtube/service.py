@@ -2,7 +2,7 @@
 import logging
 import re
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.youtube_api import YouTubeError, _RequestBudget, _active_budget
 
 log = logging.getLogger("jarvis.youtube")
@@ -16,13 +16,26 @@ class Page(BaseModel):
     nextPageToken: str | None = Field(default=None, max_length=1024)
 
 
+class HandlePage(Page):
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_empty_result(cls, value):
+        if isinstance(value, dict) and "items" not in value:
+            info = value.get("pageInfo")
+            if (value.get("kind") == "youtube#channelListResponse" and isinstance(info, dict)
+                    and type(info.get("totalResults")) is int and info["totalResults"] == 0):
+                return {**value, "items": []}
+        return value
+
+
 class YouTubeService:
     def __init__(self, api):
         self.api = api
 
     def get(self, endpoint, params, budget):
         with self.api._client() as client:
-            return self.api._get(client, endpoint, params, Page, budget)
+            schema = HandlePage if endpoint == "channels" and "forHandle" in params else Page
+            return self.api._get(client, endpoint, params, schema, budget)
 
     def resolve(self, name):
         budget = _active_budget.get() or _RequestBudget()
@@ -36,6 +49,8 @@ class YouTubeService:
                 handle = name if name.startswith("@") else "@" + name
                 page = self.get("channels", {"part": "snippet,contentDetails", "forHandle": handle}, budget)
                 candidates = page.items
+                if not candidates and name.startswith("@"):
+                    raise YouTubeError("not_found", f"Channel not found: {name}")
             if not candidates:
                 page = self.get("search", {"part": "snippet", "type": "channel", "q": name.lstrip("@"), "maxResults": 10}, budget)
                 ids = list(dict.fromkeys(item.get("snippet", {}).get("channelId") for item in page.items

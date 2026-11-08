@@ -235,6 +235,41 @@ def test_handle_first_and_missing_handle_search_fallback(caplog):
     assert [name for name, _ in seen] == ['channels', 'search', 'channels']
 
 
+@pytest.mark.parametrize('body', [
+    {'kind': 'youtube#channelListResponse', 'pageInfo': {'totalResults': 0, 'resultsPerPage': 5}},
+    {'items': []},
+])
+def test_explicit_missing_handle_is_not_found(body):
+    import httpx
+    from app.youtube_api import YouTubeAPI
+    requests = []
+    def handler(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json=body)
+    service = YouTubeService(YouTubeAPI('key', transport=httpx.MockTransport(handler)))
+    result = OpenChannelTool(service, YouTubeState()).call({'handle_or_name': '@not-a-real-channel'})
+    assert not result.success
+    assert result.error == 'Channel not found: @not-a-real-channel'
+    assert requests == ['/youtube/v3/channels']
+
+
+@pytest.mark.parametrize('body', [{'pageInfo': {}}, {'pageInfo': {'totalResults': 0}}])
+def test_malformed_handle_response_stays_invalid(body):
+    import httpx
+    from app.youtube_api import YouTubeAPI
+    api = YouTubeAPI('key', transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body)))
+    result = OpenChannelTool(YouTubeService(api), YouTubeState()).call({'handle_or_name': '@bad-response'})
+    assert not result.success and result.error == 'YouTube API returned invalid data'
+
+
+def test_valid_handle_resolution_is_unchanged():
+    import httpx
+    from app.youtube_api import YouTubeAPI
+    body = {'items': [{'id': CID, 'snippet': {'title': 'Found'}, 'contentDetails': {'relatedPlaylists': {'uploads': PID}}}]}
+    api = YouTubeAPI('key', transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body)))
+    assert YouTubeService(api).resolve('@found')['channel_id'] == CID
+
+
 @pytest.mark.parametrize(('ref', 'index'), [('1st one', 0), ('the second one', 1), (2, 1)])
 def test_channel_candidate_followup(ref, index):
     from app.tools import ToolExecutionResult
