@@ -265,7 +265,8 @@ class BrowserContext:
         domain = urlsplit(url).hostname
         request = active_browser_request.get()
         def challenge(status: int | None) -> dict[str, Any]:
-            message = f"Site {domain} rate-limited or challenged the request (HTTP {status if status is not None else 'unknown'})."
+            message = (f"Site {domain} denied access (HTTP 403)." if status == 403 else
+                       f"Site {domain} rate-limited or challenged the request (HTTP {status if status is not None else 'unknown'}).")
             if request is not None:
                 request.challenged_domains[domain] = (message, status)
             return {"status": "http_error" if status is not None and status >= 400 else "challenged", "error": message, "http_status": status, "requested_url": safe_browser_url(url)}
@@ -281,7 +282,7 @@ class BrowserContext:
         except BrowserHTTPError as exc:
             page = self.current_page()
             self._last_navigation_failure = _NavigationFailure(url, exc.url, exc.status)
-            if exc.status == 429 or (page.get("title") or "").strip().casefold() == "just a moment...":
+            if exc.status in (403, 429) or (page.get("title") or "").strip().casefold() == "just a moment...":
                 result = challenge(exc.status)
                 response_url = safe_browser_url(exc.url) if exc.url else page.get("url")
                 if response_url:
@@ -313,7 +314,7 @@ class BrowserContext:
         self.current_url = safe_browser_url(current_url)
         self.current_title = safe_browser_title(current_url, current_title)
         status = getattr(self._backend, "last_navigation_http_status", None)
-        if status == 429 or (current_title or "").strip().casefold() == "just a moment...":
+        if status in (403, 429) or (current_title or "").strip().casefold() == "just a moment...":
             return challenge(status if type(status) is int else None)
         self.last_opened_url = self.current_url
         result = {"status": "navigated", "url": self.current_url, "title": self.current_title}

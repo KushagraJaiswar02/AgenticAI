@@ -105,6 +105,37 @@ def test_challenge_does_not_block_other_domain():
         active_browser_request.reset(token)
 
 
+def test_403_blocks_only_same_domain_and_only_current_task():
+    from app.browser_navigation import BrowserRequest, active_browser_request
+    from app.browser_context import BrowserHTTPError
+
+    class Denied(FakeBrowserBackend):
+        def navigate(self, url):
+            if 'example.com' in url:
+                self.navigations.append(url)
+                raise BrowserHTTPError(403, url)
+            return super().navigate(url)
+
+    backend = Denied()
+    registry, _ = make_registry(backend)
+    token = active_browser_request.set(BrowserRequest())
+    try:
+        first = registry.execute('open_url', {'url': 'https://example.com/one'})
+        second = registry.execute('open_url', {'url': 'https://example.com/two'})
+        other = registry.execute('open_url', {'url': 'https://other.example/'})
+        assert not first.success and not second.success and other.success
+        assert first.error == second.error == 'Site example.com denied access (HTTP 403).'
+        assert backend.navigations == ['https://example.com/one', 'https://other.example/']
+    finally:
+        active_browser_request.reset(token)
+    token = active_browser_request.set(BrowserRequest())
+    try:
+        third = registry.execute('open_url', {'url': 'https://example.com/three'})
+        assert not third.success and backend.navigations[-1] == 'https://example.com/three'
+    finally:
+        active_browser_request.reset(token)
+
+
 def test_browser_tools_register_with_simple_schemas():
     registry, _ = make_registry()
 
