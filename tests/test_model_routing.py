@@ -37,7 +37,7 @@ def test_offline_mode_constructs_only_local_provider():
     assert manager.generate("hello").text == "local"
 
 
-def test_explicit_cloud_provider_is_first_and_fallback_can_be_disabled():
+def test_provider_order_is_authoritative_and_fallback_can_be_disabled():
     names = ("gemini", "openrouter", "groq", "ollama")
     constructors = {name: (lambda provider_name: lambda _: type("P", (), {"generate": lambda self, prompt, **kwargs: LLMResponse(text=provider_name)})())(name) for name in names}
     settings = Settings(
@@ -45,8 +45,8 @@ def test_explicit_cloud_provider_is_first_and_fallback_can_be_disabled():
         gemini_api_key="key", openrouter_api_key="key", openrouter_model="router",
     )
     manager = create_provider_manager(settings, constructors=constructors)
-    assert [name for name, _ in manager._providers] == ["groq", "gemini", "openrouter", "ollama"]
+    assert [name for name, _ in manager._providers] == list(names)
     manager = create_provider_manager(Settings(
-        llm_provider="groq", llm_provider_order=names, groq_api_key="key", fallback_enabled=False,
+        llm_provider="groq", llm_provider_order=("groq", "gemini", "openrouter", "ollama"), groq_api_key="key", fallback_enabled=False,
     ), constructors=constructors)
     assert [name for name, _ in manager._providers] == ["groq"]

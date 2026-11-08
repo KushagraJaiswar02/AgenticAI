@@ -7,6 +7,8 @@ from dataclasses import replace
 from typing import Any
 
 from app.browser_observation import browser_summary_input
+from app import metrics
+from app import llm_attempt_cap as cap
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
 from app.request_shape import chat_shape
@@ -22,6 +24,18 @@ class ChatCompletionProvider(LLMProvider):
         self._client = client
         self._model = model
         self._timeout = timeout
+        self._cap_hook = False
+        try:
+            hooks = self._client._client.event_hooks
+            if cap.request_hook not in hooks["request"]:
+                hooks["request"].insert(0, cap.request_hook)
+            self._cap_hook = True
+            if metrics.http_request not in hooks["request"]:
+                hooks["request"].append(metrics.http_request)
+            if metrics.http_response not in hooks["response"]:
+                hooks["response"].append(metrics.http_response)
+        except (AttributeError, KeyError, TypeError):
+            pass
 
     def generate(
         self,
@@ -82,7 +96,7 @@ class ChatCompletionProvider(LLMProvider):
                 for item in tools
             ]
         try:
-            response = self._create_completion(turn=turn, continuation=continuation, **payload)
+            response = metrics.invoke(self.provider_name.lower(), payload["model"], payload, lambda: cap.perform(lambda: self._create_completion(turn=turn, continuation=continuation, **payload), uses_hook=self._cap_hook), max_retries=0 if active_research.get() is not None and callable(getattr(self._client, "with_options", None)) else getattr(self._client, "max_retries", None), timeout=self._timeout)
         except (InvalidProviderResponseError, ResearchLimitReached):
             raise
         except Exception as exc:

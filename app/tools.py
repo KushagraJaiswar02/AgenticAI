@@ -18,6 +18,7 @@ from datetime import date, datetime
 from typing import Any, Callable, Iterable
 
 import httpx
+from app import metrics
 from pydantic import BaseModel, ValidationError
 
 from app.errors import ApplicationError
@@ -174,7 +175,35 @@ class ToolRegistry:
             for tool in self._tools.values()
         ]
 
-    def execute(self, name: str, arguments: dict[str, Any], *, request_id: str | None = None, confirmation_response: str | None = None, confirmation_request: ConfirmationRequest | None = None, provider: str | None = None, completed_actions: set[str] | None = None) -> ToolExecutionResult:
+    def execute(self, name: str, arguments: dict[str, Any], **kwargs) -> ToolExecutionResult:
+        call_id = str(uuid.uuid4())
+        parent = metrics.parent_tool.get()
+        token = metrics.parent_tool.set(call_id)
+        started = time.perf_counter()
+        result = None
+        error = None
+        try:
+            result = self._execute_instrumented(name, arguments, **kwargs)
+            return result
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            metrics.parent_tool.reset(token)
+            try:
+                ctx = metrics.task.get()
+                item = dict(type="tool_call", ts=metrics.now(), task_id=ctx["id"] if ctx else None,
+                            tool_call_id=call_id, parent_tool_call_id=parent, tool_name=name,
+                            args_summary=metrics.redact(str(arguments))[:300],
+                            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                            success=bool(result and result.success), error_type=type(error).__name__ if error else None)
+                if ctx:
+                    ctx["tools"].append(item)
+                metrics.write(item)
+            except Exception:
+                metrics.count_error()
+
+    def _execute_instrumented(self, name: str, arguments: dict[str, Any], *, request_id: str | None = None, confirmation_response: str | None = None, confirmation_request: ConfirmationRequest | None = None, provider: str | None = None, completed_actions: set[str] | None = None) -> ToolExecutionResult:
         """Execute through the sole policy-enforced registry path."""
         tool = self.get(name)
         if tool is None:

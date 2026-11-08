@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import uuid
 from typing import Any
 
 import httpx
 
 from app.browser_observation import browser_summary_input
+from app import metrics
+from app import llm_attempt_cap as cap
 from app.complexity import TaskComplexityRouter
 from app.config import Settings
 from app.errors import InvalidProviderResponseError, LLMProviderError
@@ -136,18 +139,27 @@ class OllamaProvider(LLMProvider):
             ]
         try:
             if self._active_model and self._active_model != selected_model:
-                unload = self._client.post(
-                    f"{self._base_url}/api/generate",
-                    json={"model": self._active_model, "keep_alive": 0},
-                    timeout=research_timeout(self._timeout),
-                )
+                unload_started = time.perf_counter()
+                try:
+                    unload = self._client.post(
+                        f"{self._base_url}/api/generate",
+                        json={"model": self._active_model, "keep_alive": 0},
+                        timeout=research_timeout(self._timeout),
+                    )
+                finally:
+                    try:
+                        ctx = metrics.task.get()
+                        metrics.write({"type": "management", "ts": metrics.now(), "task_id": ctx["id"] if ctx else None,
+                                       "provider": "ollama", "model": self._active_model, "operation": "unload", "duration_ms": round((time.perf_counter()-unload_started)*1000, 2)})
+                    except Exception:
+                        metrics.count_error()
                 unload.raise_for_status()
                 self._active_model = None
-            response = self._client.post(
+            response = metrics.invoke("ollama", selected_model, payload, lambda: cap.perform(lambda: self._client.post(
                 f"{self._base_url}/api/chat",
                 json=payload,
                 timeout=research_timeout(self._timeout),
-            )
+            ), uses_hook=False), max_retries=0, timeout=self._timeout)
             try:
                 response.raise_for_status()
             except Exception as exc:
@@ -161,11 +173,11 @@ class OllamaProvider(LLMProvider):
                 selected_model = fallback_model
                 if callable(getattr(turn, "record_request_retry", None)):
                     turn.record_request_retry(fallback_model)
-                response = self._client.post(
+                response = metrics.invoke("ollama", selected_model, payload, lambda: cap.perform(lambda: self._client.post(
                     f"{self._base_url}/api/chat",
                     json=payload,
                     timeout=research_timeout(self._timeout),
-                )
+                ), uses_hook=False), max_retries=0, timeout=self._timeout)
             response.raise_for_status()
             try:
                 data = response.json()

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from threading import Lock
 from typing import Any, Callable
 
+from app import metrics
 from app.config import Settings
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
@@ -142,7 +143,11 @@ class ProviderManager(LLMProvider):
                     else:
                         provider_prompt = f"{BROWSER_SUMMARY_INSTRUCTION}\n\n{provider_prompt}"
                 try:
-                    response = provider.generate(provider_prompt, **kwargs)
+                    fallback_token = metrics.fallback.set(failures[-1].provider if failures else None)
+                    try:
+                        response = provider.generate(provider_prompt, **kwargs)
+                    finally:
+                        metrics.fallback.reset(fallback_token)
                 finally:
                     model = getattr(turn, "request_model", None) or getattr(provider, "_model", None) or "unknown"
                     self._logger.info("llm_request provider=%s model=%s turn_id=%s step=%s", name, model, request_id or "unknown", request_step)
@@ -259,12 +264,8 @@ def create_provider_manager(
         "ollama": True,
     }
     ordered_names = ["ollama"] if settings.offline_mode else list(dict.fromkeys(settings.llm_provider_order))
-    if not settings.offline_mode:
-        if settings.llm_provider in ordered_names:
-            ordered_names.remove(settings.llm_provider)
-        ordered_names.insert(0, settings.llm_provider)
     if not settings.fallback_enabled and not settings.offline_mode:
-        ordered_names = [settings.llm_provider]
+        ordered_names = ordered_names[:1]
     providers: list[tuple[str, LLMProvider]] = []
     for name in ordered_names:
         constructor = available.get(name)

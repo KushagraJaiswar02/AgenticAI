@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import time
+from app import metrics
+from app import llm_attempt_cap as cap
 import inspect
 import json
 import posixpath
@@ -88,11 +91,45 @@ class Orchestrator:
     def process(self, user_message: str, *, images: list[str] | None = None) -> str:
         request = BrowserRequest()
         token = active_browser_request.set(request)
+        ctx = {"id": str(uuid.uuid4()), "calls": [], "tools": [], "hashes": set()}
+        task_token = metrics.task.set(ctx)
+        budget = cap.new_budget()
+        budget_token = cap.active_budget.set(budget)
+        started, start_ts = time.perf_counter(), None
+        try:
+            start_ts = metrics.now()
+        except Exception:
+            metrics.count_error()
+        outcome = "success"
         try:
             return self._process(user_message, images=images)
+        except cap.CallCapReached:
+            outcome = "failed"
+            try:
+                metrics.write({"type": "call_cap_hit", "ts": metrics.now(), "task_id": ctx["id"], "count": budget.count, "purposes": list(budget.purposes)})
+            except Exception:
+                metrics.count_error()
+            return "Stopped: this task reached its LLM call limit"
+        except BaseException as exc:
+            outcome = "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed"
+            raise
         finally:
             request.finished = True
             active_browser_request.reset(token)
+            metrics.task.reset(task_token)
+            cap.active_budget.reset(budget_token)
+            try:
+                calls, tools = ctx["calls"], ctx["tools"]
+                if outcome not in ("cancelled", "failed") and tools:
+                    outcome = metrics.tool_outcome(tools, outcome)
+                elif outcome == "success" and any(c["status"] != "ok" for c in calls):
+                    outcome = "partial"
+                metrics.write(dict(type="task", task_id=ctx["id"], user_request=metrics.redact(user_message)[:300],
+                    start_ts=start_ts, end_ts=metrics.now(), total_duration_ms=round((time.perf_counter()-started)*1000, 2),
+                    llm_call_count=len(calls), tool_call_count=len(tools), total_tokens=sum(c["total_tokens"] or 0 for c in calls),
+                    providers_used=sorted({c["provider"] for c in calls}), failures_count=sum(c["status"] != "ok" for c in calls) + sum(not t["success"] for t in tools), outcome=outcome, manual_outcome=None))
+            except Exception:
+                metrics.count_error()
 
     def _process(self, user_message: str, *, images: list[str] | None = None) -> str:
         self._state.youtube.turn += 1
@@ -277,7 +314,13 @@ class Orchestrator:
         def generate(message: str, instruction: str) -> str:
             if not isinstance(self._llm, ProviderManager):
                 budget.reserve_provider()
-            result = self._generate(message, tools=[], request_id=request_id, system_instruction=instruction)
+            from app.browser_research import PLAN_INSTRUCTION
+            label = "planner" if instruction == PLAN_INSTRUCTION else "summarizer"
+            purpose_token = metrics.purpose.set(label)
+            try:
+                result = self._generate(message, tools=[], request_id=request_id, system_instruction=instruction)
+            finally:
+                metrics.purpose.reset(purpose_token)
             if result.tool_call is not None:
                 raise InvalidProviderResponseError("A research text request returned a tool call")
             budget.remaining()
@@ -862,7 +905,14 @@ class Orchestrator:
                 kwargs[name] = value
         if "turn" in parameters:
             kwargs["turn"] = tool_call._turn if tool_call is not None else ProviderTurn()
-        return generate(prompt, **kwargs)
+        purpose_token = metrics.purpose.set("tool_followup" if tool_call is not None else metrics.purpose.get())
+        ctx = metrics.task.get()
+        parent_token = metrics.parent_call.set(ctx.get("last_call_id") if ctx and tool_call is not None else None)
+        try:
+            return generate(prompt, **kwargs)
+        finally:
+            metrics.parent_call.reset(parent_token)
+            metrics.purpose.reset(purpose_token)
 
     def _record_response(self, user_message: str, response: str) -> str:
         self._state.record_turn(user_message, response)

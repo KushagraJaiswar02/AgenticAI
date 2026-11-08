@@ -1,0 +1,169 @@
+import contextvars
+import json
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app import metrics
+
+
+def read(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.fixture
+def log(tmp_path, monkeypatch):
+    path = tmp_path / 'metrics.jsonl'
+    monkeypatch.setenv('JARVIS_METRICS_PATH', str(path))
+    return path
+
+
+def test_success_provider_usage(log):
+    response = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=10, completion_tokens=3, total_tokens=13), choices=[])
+    assert metrics.invoke('groq', 'model', {'messages': []}, lambda: response) is response
+    item = read(log)[0]
+    assert (item['status'], item['token_source'], item['total_tokens']) == ('ok', 'provider', 13)
+
+
+def test_rate_limit(log):
+    request = httpx.Request('POST', 'https://example.org')
+    response = httpx.Response(429, request=request)
+    def run():
+        raise httpx.HTTPStatusError('limited', request=request, response=response)
+    with pytest.raises(httpx.HTTPStatusError):
+        metrics.invoke('groq', 'model', {}, run)
+    assert next(x for x in read(log) if x['type'] == 'llm_call')['status'] == 'rate_limited'
+
+
+def test_timeout(log):
+    def run():
+        raise TimeoutError('timeout')
+    with pytest.raises(TimeoutError):
+        metrics.invoke('gemini', 'model', {}, run)
+    assert read(log)[0]['status'] == 'timeout'
+
+
+def test_estimated_and_context_in_copied_thread(log):
+    state = {'id': 'task-1', 'hashes': set(), 'calls': [], 'tools': []}
+    token = metrics.task.set(state)
+    try:
+        context = contextvars.copy_context()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(context.run, metrics.invoke, 'groq', 'model', {'messages': [{'role': 'user', 'content': 'hello'}]}, lambda: SimpleNamespace(usage=None, choices=[])).result()
+    finally:
+        metrics.task.reset(token)
+    item = read(log)[0]
+    assert item['task_id'] == 'task-1'
+    assert item['token_source'] == 'estimated'
+    assert item['total_tokens'] > 0
+
+def test_sdk_retries_are_observed(log):
+    from openai import OpenAI
+    from app.chat_provider import ChatCompletionProvider
+    attempts = []
+    def handler(request):
+        attempts.append(request)
+        if len(attempts) < 3:
+            return httpx.Response(429, json={'error': {'message': 'rate limited'}}, headers={'retry-after': '0'})
+        return httpx.Response(200, json={'id': 'x', 'object': 'chat.completion', 'created': 1, 'model': 'test', 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'ok'}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 4, 'completion_tokens': 1, 'total_tokens': 5}})
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = OpenAI(api_key='test', base_url='https://example.org/v1', http_client=http, max_retries=2)
+    provider = ChatCompletionProvider(None, client, 'test', 5)
+    assert provider.generate('hello').text == 'ok'
+    records = read(log)
+    assert len(attempts) == 3
+    assert len([x for x in records if x['type'] == 'http_attempt' and x['phase'] == 'request']) == 3
+    call = next(x for x in records if x['type'] == 'llm_call')
+    assert call['max_retries'] == 2 and call['retry_count'] == 2
+    assert len([x for x in records if x['type'] == 'quota_event']) == 2
+
+
+def test_metrics_preparation_failure_does_not_repeat_call(log):
+    class Bad:
+        def __str__(self): raise ValueError('cannot serialize')
+    calls = []
+    result = metrics.invoke('gemini', 'model', {'contents': Bad()}, lambda: calls.append(1) or 'result')
+    assert result == 'result' and calls == [1]
+    assert metrics.attempt.get() is None
+
+
+def test_write_failure_does_not_break_tool_or_model(tmp_path, monkeypatch):
+    from app.tools import ToolRegistry, CalculatorTool
+    monkeypatch.setenv('JARVIS_METRICS_PATH', str(tmp_path))
+    before = metrics.metrics_errors
+    assert metrics.invoke('gemini', 'm', {}, lambda: 'ok') == 'ok'
+    assert ToolRegistry([CalculatorTool()]).execute('calculator', {'expression': '1+1'}).success
+    assert metrics.metrics_errors > before
+
+
+def test_gemini_thoughts(log):
+    usage = SimpleNamespace(prompt_token_count=10, candidates_token_count=3, thoughts_token_count=8, total_token_count=21)
+    metrics.invoke('gemini', 'm', {}, lambda: SimpleNamespace(usage_metadata=usage, candidates=[]), thinking_config={'enabled': True, 'budget': 100})
+    item = next(x for x in read(log) if x['type'] == 'llm_call')
+    assert item['thinking_tokens'] == 8 and item['total_tokens'] == 21
+    assert item['thinking_config']['budget'] == 100
+
+
+def test_full_disk_failure_keeps_normal_results(log, monkeypatch):
+    from pathlib import Path
+    from app.tools import ToolRegistry, CalculatorTool
+    original = Path.open
+    def disk_full(self, *args, **kwargs):
+        if self == log:
+            raise OSError(28, 'No space left on device')
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path, 'open', disk_full)
+    start = metrics.metrics_errors
+    assert metrics.invoke('gemini', 'model', {}, lambda: 'normal') == 'normal'
+    assert ToolRegistry([CalculatorTool()]).execute('calculator', {'expression': '2+2'}).success
+    assert metrics.metrics_errors >= start + 2
+    assert metrics.parent_tool.get() is None
+
+
+def test_pacing_and_quota_event(log):
+    request = httpx.Request('POST', 'https://example.org')
+    response = httpx.Response(429, request=request, headers={'retry-after': '42'}, json={'quotaMetric': 'requests', 'quotaId': 'per-day'})
+    def run():
+        raise httpx.HTTPStatusError('limited', request=request, response=response)
+    with pytest.raises(httpx.HTTPStatusError):
+        metrics.invoke('quota-test', 'm', {}, run)
+    items = read(log)
+    event = next(x for x in items if x['type'] == 'quota_event')
+    assert event['calls_in_last_60s'] >= 1 and event['daily_calls_so_far'] >= 1
+    assert event['retry_after'] == '42' and 'per-day' in event['quota_details']
+    assert event['run_label'] == 'test'
+
+
+def test_raising_logger_preserves_tool_and_task_result(log, monkeypatch):
+    from app.tools import ToolRegistry, CalculatorTool
+    from app.orchestrator import Orchestrator
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse
+    def fail(*args, **kwargs):
+        raise OSError('disk full')
+    monkeypatch.setattr(metrics, 'write', fail)
+    before = metrics.metrics_errors
+    assert ToolRegistry([CalculatorTool()]).execute('calculator', {'expression': '3+4'}).success
+    orchestrator = Orchestrator(FakeLLMProvider(responses=[LLMResponse(text='hello')]))
+    assert orchestrator.process('hi') == 'hello'
+    assert metrics.task.get() is None and metrics.parent_tool.get() is None
+    assert metrics.metrics_errors > before
+
+
+
+def test_final_429_event_is_not_duplicated(log):
+    import httpx
+    from openai import OpenAI
+    from app.chat_provider import ChatCompletionProvider
+    from app.errors import LLMProviderError
+    response_body = {'error': {'message': 'limited', 'metadata': {'limit_source': 'upstream_provider_shared_pool'}}}
+    http = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(429, json=response_body)))
+    client = OpenAI(api_key='test', base_url='https://example.org/v1', http_client=http, max_retries=0)
+    with pytest.raises(LLMProviderError):
+        ChatCompletionProvider(None, client, 'test', 5).generate('hello')
+    events = [x for x in read(log) if x['type'] == 'quota_event']
+    assert len(events) == 1
+    assert events[0]['limit_source'] == 'upstream_shared'
+    assert next(x for x in read(log) if x['type'] == 'llm_call')['request_timeout_seconds'] == 5

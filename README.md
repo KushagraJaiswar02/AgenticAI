@@ -48,7 +48,7 @@ Settings are read from environment variables and `.env`. Start with [.env.exampl
 
 ### Model providers
 
-`LLM_PROVIDER` selects the preferred provider: `gemini`, `openrouter`, `groq`, or `ollama`. Cloud providers need their corresponding key and model:
+`LLM_PROVIDER_ORDER` selects the provider order from `gemini`, `openrouter`, `groq`, and `ollama`. Cloud providers need their corresponding key and model:
 
 - Gemini: `GEMINI_API_KEY` and `GEMINI_MODEL`.
 - OpenRouter: `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`.
@@ -64,7 +64,7 @@ ollama pull qwen3:4b
 ollama list
 ```
 
-Set `LLM_PROVIDER=ollama`. The default server is `http://localhost:11434`; configure it with `OLLAMA_BASE_URL`. The general, coding, tool, and vision model mappings can be changed using the `OLLAMA_*_MODEL` variables in `.env.example`. The default vision mapping is `gemma3:4b`; install it separately if using image input through the provider interface. JARVIS does not download models for you.
+Set `LLM_PROVIDER_ORDER=ollama` for local-only model requests. The default server is `http://localhost:11434`; configure it with `OLLAMA_BASE_URL`. The general, coding, tool, and vision model mappings can be changed using the `OLLAMA_*_MODEL` variables in `.env.example`. The default vision mapping is `gemma3:4b`; install it separately if using image input through the provider interface. JARVIS does not download models for you.
 
 Set `JARVIS_OFFLINE_MODE=true` to restrict model requests to Ollama and disable YouTube API access. Other tools, such as weather and browser tools, can still access the network.
 

@@ -11,6 +11,8 @@ from google import genai
 from google.genai import types
 
 from app.browser_observation import browser_summary_input
+from app import metrics
+from app import llm_attempt_cap as cap
 from app.config import Settings
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
@@ -30,6 +32,14 @@ class GeminiProvider(LLMProvider):
                 timeout=int(settings.gemini_timeout * 1000),
             ),
         )
+        self._cap_hook = False
+        try:
+            hooks = self._client._api_client._httpx_client.event_hooks["request"]
+            if cap.request_hook not in hooks:
+                hooks.insert(0, cap.request_hook)
+            self._cap_hook = True
+        except (AttributeError, KeyError, TypeError):
+            pass
         self._model = settings.gemini_model
         self._timeout = settings.gemini_timeout
         self._pending_tool_context: Any | None = None
@@ -112,11 +122,11 @@ class GeminiProvider(LLMProvider):
                     timeout=max(1, int(research_timeout(self._timeout) * 1000)),
                     retry_options=types.HttpRetryOptions(attempts=1),
                 )
-            response = self._client.models.generate_content(
+            response = metrics.invoke("gemini", model, {"contents": contents if continuation or conversation else prompt, "tools": tools, "system_instruction": getattr(config, "system_instruction", None)}, lambda: cap.perform(lambda: self._client.models.generate_content(
                 model=model,
                 contents=contents if continuation or conversation else prompt,
                 config=config,
-            )
+            ), uses_hook=self._cap_hook), thinking_config={"enabled": None, "budget": getattr(getattr(config, "thinking_config", None), "thinking_budget", None)}, timeout=self._timeout)
         except ResearchLimitReached:
             raise
         except Exception as exc:
