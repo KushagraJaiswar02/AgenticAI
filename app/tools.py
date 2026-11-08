@@ -197,6 +197,17 @@ class ToolRegistry:
                             args_summary=metrics.redact(str(arguments))[:300],
                             duration_ms=round((time.perf_counter() - started) * 1000, 2),
                             success=bool(result and result.success), error_type=type(error).__name__ if error else None)
+                data = result.data if result and isinstance(result.data, dict) else {}
+                reason = (result.error or data.get("reason") or data.get("error")) if result else None
+                summary = result.as_dict() if result else str(error) if error else None
+                item.update(
+                    result_summary=metrics.redact(summary)[:300] if summary is not None else None,
+                    failure_reason=metrics.redact(reason) if reason is not None else None,
+                    exception_type=type(error).__name__ if error else None,
+                    exception_message=metrics.redact(error) if error else None,
+                    final_url=metrics.redact(data["url"]) if data.get("url") else None,
+                    http_status=data.get("http_status"),
+                )
                 if ctx:
                     ctx["tools"].append(item)
                 metrics.write(item)

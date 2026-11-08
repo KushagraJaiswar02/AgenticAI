@@ -53,6 +53,58 @@ def make_registry(backend: FakeBrowserBackend | None = None, **kwargs) -> tuple[
     return ToolRegistry(create_browser_tools(context), **kwargs), context
 
 
+@pytest.mark.parametrize('kind', ['429', 'title'])
+def test_challenge_stops_same_domain_for_current_task(kind):
+    from app.browser_navigation import BrowserRequest, active_browser_request
+    from app.browser_context import BrowserHTTPError
+
+    class Challenged(FakeBrowserBackend):
+        def navigate(self, url):
+            self.navigations.append(url)
+            self.url = url
+            if kind == '429':
+                self.title = 'Rate limited'
+                raise BrowserHTTPError(429, url)
+            self.title = 'Just a moment...'
+            self.last_navigation_http_status = 200
+            return url, self.title
+
+    backend = Challenged()
+    registry, _ = make_registry(backend)
+    token = active_browser_request.set(BrowserRequest())
+    try:
+        first = registry.execute('open_url', {'url': 'https://example.com/one'})
+        second = registry.execute('open_url', {'url': 'https://example.com/two'})
+        assert not first.success and not second.success
+        assert first.error == second.error
+        assert 'example.com' in first.error and ('429' if kind == '429' else '200') in first.error
+        assert backend.navigations == ['https://example.com/one']
+    finally:
+        active_browser_request.reset(token)
+
+
+def test_challenge_does_not_block_other_domain():
+    from app.browser_navigation import BrowserRequest, active_browser_request
+    from app.browser_context import BrowserHTTPError
+
+    class Challenged(FakeBrowserBackend):
+        def navigate(self, url):
+            if 'example.com' in url:
+                self.navigations.append(url)
+                raise BrowserHTTPError(429, url)
+            return super().navigate(url)
+
+    backend = Challenged()
+    registry, _ = make_registry(backend)
+    token = active_browser_request.set(BrowserRequest())
+    try:
+        assert not registry.execute('open_url', {'url': 'https://example.com/'}).success
+        assert registry.execute('open_url', {'url': 'https://other.example/'}).success
+        assert backend.navigations == ['https://example.com/', 'https://other.example/']
+    finally:
+        active_browser_request.reset(token)
+
+
 def test_browser_tools_register_with_simple_schemas():
     registry, _ = make_registry()
 

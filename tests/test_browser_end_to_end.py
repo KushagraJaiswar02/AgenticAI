@@ -566,7 +566,7 @@ def test_open_browser_navigate_and_read_page_in_one_orchestrated_turn(browser, s
     assert context._backend._browser.is_connected()
     assert [entry.tool_result for entry in provider.calls[1:]] == [
         {"status": "opened", "browser": "chromium"},
-        {"status": "navigated", "url": base + "/first", "title": "Fixture /first"},
+        {"status": "navigated", "url": base + "/first", "title": "Fixture /first", "http_status": 200},
         {"status": "available", "url": base + "/first", "title": "Fixture /first"},
     ]
     assert hits.count("/first") == 1

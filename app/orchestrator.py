@@ -101,15 +101,18 @@ class Orchestrator:
         except Exception:
             metrics.count_error()
         outcome = "success"
+        answer = None
         try:
-            return self._process(user_message, images=images)
+            answer = self._process(user_message, images=images)
+            return answer
         except cap.CallCapReached:
             outcome = "failed"
             try:
                 metrics.write({"type": "call_cap_hit", "ts": metrics.now(), "task_id": ctx["id"], "count": budget.count, "purposes": list(budget.purposes)})
             except Exception:
                 metrics.count_error()
-            return "Stopped: this task reached its LLM call limit"
+            answer = "Stopped: this task reached its LLM call limit"
+            return answer
         except BaseException as exc:
             outcome = "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed"
             raise
@@ -127,7 +130,8 @@ class Orchestrator:
                 metrics.write(dict(type="task", task_id=ctx["id"], user_request=metrics.redact(user_message)[:300],
                     start_ts=start_ts, end_ts=metrics.now(), total_duration_ms=round((time.perf_counter()-started)*1000, 2),
                     llm_call_count=len(calls), tool_call_count=len(tools), total_tokens=sum(c["total_tokens"] or 0 for c in calls),
-                    providers_used=sorted({c["provider"] for c in calls}), failures_count=sum(c["status"] != "ok" for c in calls) + sum(not t["success"] for t in tools), outcome=outcome, manual_outcome=None))
+                    providers_used=sorted({c["provider"] for c in calls}), failures_count=sum(c["status"] != "ok" for c in calls) + sum(not t["success"] for t in tools), outcome=outcome, manual_outcome=None,
+                    final_answer_preview=metrics.redact(answer)[:500] if answer is not None else None))
             except Exception:
                 metrics.count_error()
 

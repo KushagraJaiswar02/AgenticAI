@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ipaddress import IPv6Address
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -22,6 +22,7 @@ class NavigationDenied(RuntimeError):
 @dataclass
 class BrowserRequest:
     finished: bool = False
+    challenged_domains: dict[str, tuple[str, int | None]] = field(default_factory=dict)
 
 
 active_browser_request: ContextVar[BrowserRequest | None] = ContextVar("active_browser_request", default=None)
@@ -64,6 +65,9 @@ class BrowserNavigation:
         self._pending_path: bytes | None = None
         self._redirect_from: str | None = None
         self._explicit = False
+        self._repeat_key: tuple[str, str, str, str, str] | None = None
+        self._repeat_used = False
+        self._repeat_closed = False
         self._reported: set[str] = set()
         self.failure: NavigationDenied | ResearchLimitReached | None = None
 
@@ -71,6 +75,8 @@ class BrowserNavigation:
         self._main_frame = self._session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
         self._session.on("close", self._interceptor_lost)
         self._session.on("Fetch.requestPaused", self._authorize_document)
+        self._session.on("Page.frameNavigated", self._navigation_committed)
+        self._session.send("Page.enable")
         self._session.send("Fetch.enable", {"patterns": [{"resourceType": "Document", "requestStage": "Request"}]})
         # Playwright context routing sees the first request of a new tab, even
         # before its Page or Frame is available. No new tab has an explicit grant.
@@ -92,10 +98,14 @@ class BrowserNavigation:
         self._pending_path = pending_path
         self._redirect_from = None
         self._explicit = True
+        self._repeat_key = None
+        self._repeat_used = False
+        self._repeat_closed = False
         self.failure = None
         self._reported.clear()
 
     def end(self, *, succeeded: bool) -> None:
+        self._repeat_closed = True
         if not succeeded:
             self._origin = None
         self._explicit = False
@@ -105,6 +115,11 @@ class BrowserNavigation:
     def retire(self) -> None:
         self.available = False
         self._origin = None
+        self._repeat_closed = True
+
+    def _navigation_committed(self, event: dict) -> None:
+        if event.get("frame", {}).get("id") == self._main_frame:
+            self._repeat_closed = True
 
     def stop_loading(self) -> None:
         self.end(succeeded=False)
@@ -140,11 +155,19 @@ class BrowserNavigation:
             self._reserve()
             raise NavigationDenied("Browser navigation destination is invalid or prohibited") from exc
         redirect_from = event.get("redirectedRequestId")
+        stage = "response" if "responseStatusCode" in event or "responseErrorReason" in event else "request"
+        network_id = event.get("networkId")
+        key = (network_id, url, event.get("frameId"), stage, event.get("resourceType"))
+        same = bool(network_id and self._repeat_key == key and redirect_from is None
+                    and event["request"].get("method") == "GET")
+        if same and self._repeat_closed:
+            raise NavigationDenied("Browser navigation request already ended")
+        repeat = bool(same and self._explicit and not self._repeat_used and self.failure is None)
         initial = (
             self._pending_path is not None and path == self._pending_path and redirect_from is None
             and event["request"].get("method") == "GET" and allows_origin(self._origin, origin)
         )
-        explicit_hop = initial or (redirect_from is not None and redirect_from == self._redirect_from)
+        explicit_hop = initial or repeat or (redirect_from is not None and redirect_from == self._redirect_from)
         if initial:
             if self._request is not None and self._request.finished:
                 raise NavigationDenied("Browser navigation request ended")
@@ -163,6 +186,10 @@ class BrowserNavigation:
         if not allows_origin(self._origin, origin):
             raise NavigationDenied("Browser navigation left the approved origin")
         self._origin = origin
+        if initial and network_id and stage == "request" and event.get("resourceType") == "Document":
+            self._repeat_key = key
+        if repeat:
+            self._repeat_used = True
         if explicit_hop:
             self._redirect_from = event["requestId"]
 
@@ -173,6 +200,7 @@ class BrowserNavigation:
             if event["frameId"] == self._main_frame:
                 self._check_document(event["request"]["url"], event)
         except (NavigationDenied, ResearchLimitReached) as exc:
+            self._repeat_closed = True
             if self._explicit and (redirect or self.failure is None):
                 self.failure = exc
             self._report(str(exc))

@@ -167,3 +167,40 @@ def test_final_429_event_is_not_duplicated(log):
     assert len(events) == 1
     assert events[0]['limit_source'] == 'upstream_shared'
     assert next(x for x in read(log) if x['type'] == 'llm_call')['request_timeout_seconds'] == 5
+
+
+def test_tool_result_and_exception_evidence_is_redacted(log, monkeypatch):
+    from app.tools import ToolRegistry, Tool, ToolExecutionResult, UnknownToolError
+    from pydantic import BaseModel
+
+    monkeypatch.setenv('TEST_API_KEY', 'secret-value-123')
+    class Input(BaseModel):
+        pass
+    class Failure(Tool):
+        name = 'failure'
+        input_model = Input
+        def execute(self, arguments):
+            return ToolExecutionResult(False, {'error': 'blocked secret-value-123', 'url': 'https://example.org/final', 'http_status': 403}, 'blocked secret-value-123')
+    registry = ToolRegistry([Failure()])
+    assert not registry.execute('failure', {}).success
+    with pytest.raises(UnknownToolError):
+        registry.execute('unknown', {})
+    first, second = read(log)
+    assert first['failure_reason'] == 'blocked [REDACTED]'
+    assert '[REDACTED]' in first['result_summary'] and len(first['result_summary']) <= 300
+    assert (first['final_url'], first['http_status']) == ('https://example.org/final', 403)
+    assert first['exception_type'] is None
+    assert second['exception_type'] == 'UnknownToolError'
+    assert 'unknown' in second['exception_message']
+
+
+def test_task_answer_preview_is_redacted_and_limited(log, monkeypatch):
+    from app.orchestrator import Orchestrator
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse
+
+    monkeypatch.setenv('TEST_API_KEY', 'secret-value-123')
+    answer = 'secret-value-123 ' + 'a' * 600
+    assert Orchestrator(FakeLLMProvider(responses=[LLMResponse(text=answer)])).process('hi') == answer
+    task = next(item for item in read(log) if item['type'] == 'task')
+    assert task['final_answer_preview'] == ('[REDACTED] ' + 'a' * 600)[:500]

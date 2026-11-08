@@ -7,7 +7,7 @@ from importlib.metadata import version
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from app.browser_navigation import BrowserNavigation, NavigationDenied
+from app.browser_navigation import BrowserNavigation, NavigationDenied, active_browser_request
 from app.browser_observation import (
     MAX_SCAN_OFFSET, READ_PAGE, research_links, sanitize_page_text, search_result_sources, select_page_sections,
 )
@@ -125,6 +125,7 @@ class PlaywrightBrowserBackend:
     def navigate(self, url: str) -> tuple[str, str | None]:
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+        self.last_navigation_http_status = None
         validate_browser_url(url)
         if self._page is None:
             raise RuntimeError("No browser page is currently available")
@@ -138,6 +139,7 @@ class PlaywrightBrowserBackend:
                 url, wait_until="domcontentloaded",
                 **({"timeout": research_timeout(30) * 1000} if active_research.get() else {}),
             )
+            self.last_navigation_http_status = response.status if response is not None else None
             succeeded = True
         except Exception as exc:
             if guard.failure is not None:
@@ -260,6 +262,16 @@ class BrowserContext:
             return {"status": "invalid_url", "error": "URL must be a valid absolute HTTP or HTTPS URL without credentials"}
         except BlockedBrowserDestination:
             return {"status": "blocked_destination", "error": "Browser destinations must use public unicast addresses"}
+        domain = urlsplit(url).hostname
+        request = active_browser_request.get()
+        def challenge(status: int | None) -> dict[str, Any]:
+            message = f"Site {domain} rate-limited or challenged the request (HTTP {status if status is not None else 'unknown'})."
+            if request is not None:
+                request.challenged_domains[domain] = (message, status)
+            return {"status": "http_error" if status is not None and status >= 400 else "challenged", "error": message, "http_status": status, "requested_url": safe_browser_url(url)}
+        if request is not None and domain in request.challenged_domains:
+            message, status = request.challenged_domains[domain]
+            return {"status": "challenged", "error": message, "http_status": status, "requested_url": safe_browser_url(url)}
         if not self.has_running_browser():
             return {"status": "failed", "error": "No controlled browser is currently running"}
         try:
@@ -269,6 +281,14 @@ class BrowserContext:
         except BrowserHTTPError as exc:
             page = self.current_page()
             self._last_navigation_failure = _NavigationFailure(url, exc.url, exc.status)
+            if exc.status == 429 or (page.get("title") or "").strip().casefold() == "just a moment...":
+                result = challenge(exc.status)
+                response_url = safe_browser_url(exc.url) if exc.url else page.get("url")
+                if response_url:
+                    result["url"] = response_url
+                    if page.get("url") == response_url:
+                        result["title"] = page.get("title")
+                return result
             response_url = safe_browser_url(exc.url) if exc.url else page.get("url")
             metadata = {"url": response_url} if response_url else {}
             if response_url and page.get("url") == response_url:
@@ -292,8 +312,14 @@ class BrowserContext:
             return {"status": "failed", "error": "Navigation failed or the destination was blocked"}
         self.current_url = safe_browser_url(current_url)
         self.current_title = safe_browser_title(current_url, current_title)
+        status = getattr(self._backend, "last_navigation_http_status", None)
+        if status == 429 or (current_title or "").strip().casefold() == "just a moment...":
+            return challenge(status if type(status) is int else None)
         self.last_opened_url = self.current_url
-        return {"status": "navigated", "url": self.current_url, "title": self.current_title}
+        result = {"status": "navigated", "url": self.current_url, "title": self.current_title}
+        if status is not None:
+            result["http_status"] = status
+        return result
 
     def discover_search_sources(self, engine: str, expected_url: str) -> list[dict[str, str]]:
         """Read result anchors only while the controlled page is on the requested search endpoint."""

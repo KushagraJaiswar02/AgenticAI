@@ -221,6 +221,8 @@ class SearchWebTool(BrowserTool):
                     if status == "blocked"
                     else "The search engine requires consent in the browser before showing results"
                 )
+                if data.get("http_status") == 429 and data.get("error"):
+                    error += ". " + data["error"]
                 data = {**data, "status": status, "error": error}
                 return ToolExecutionResult(False, data=data, error=error)
         if data.get("status") == "navigated":

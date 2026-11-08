@@ -267,6 +267,39 @@ def test_navigation_grant_allows_https_upgrade_without_downgrade_or_port_change(
     ]
 
 
+@pytest.mark.parametrize('scenario, expected', [
+    ('repeat', 'Fetch.continueRequest'), ('headers', 'Fetch.continueRequest'),
+    ('different_url', 'Fetch.failRequest'), ('different_network', 'Fetch.failRequest'),
+    ('committed', 'Fetch.failRequest'), ('failed', 'Fetch.failRequest'),
+    ('third', 'Fetch.failRequest'),
+])
+def test_navigation_repeat_is_bounded(scenario, expected):
+    context, page = Mock(), Mock()
+    page.url = 'about:blank'
+    session = context.new_cdp_session.return_value
+    session.send.return_value = {'frameTree': {'frame': {'id': 'controlled'}}}
+    guard = BrowserNavigation(context, page)
+    guard.begin('https://example.com/first', None)
+    def event(call_id, network='network-1', url='https://example.com/first', headers=None):
+        return {'requestId': call_id, 'networkId': network, 'frameId': 'controlled',
+                'resourceType': 'Document', 'request': {'url': url, 'method': 'GET', 'headers': headers or {}}}
+    guard._authorize_document(event('first'))
+    assert session.send.call_args.args[0] == 'Fetch.continueRequest'
+    if scenario == 'committed':
+        guard._navigation_committed({'frame': {'id': 'controlled'}})
+        page.url = 'https://example.com/first'
+    elif scenario == 'failed':
+        guard.end(succeeded=False)
+    elif scenario == 'third':
+        guard._authorize_document(event('second'))
+        assert session.send.call_args.args[0] == 'Fetch.continueRequest'
+    candidate = event('repeat', network='network-2' if scenario == 'different_network' else 'network-1',
+                      url='https://example.com/other' if scenario == 'different_url' else 'https://example.com/first',
+                      headers={'sec-ch-ua-arch': 'x86'} if scenario == 'headers' else None)
+    guard._authorize_document(candidate)
+    assert session.send.call_args.args[0] == expected
+
+
 @pytest.mark.parametrize("first, second, same", [
     ("http://EXAMPLE.com:80/", "http://example.com/", True),
     ("https://example.com:443/", "https://example.com/", True),
