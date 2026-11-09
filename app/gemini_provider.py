@@ -216,8 +216,17 @@ class GeminiProvider(LLMProvider):
     @staticmethod
     def _to_tool_declarations(tools: list[ToolDefinition]) -> list[Any]:
         declarations: list[Any] = []
+        def gemini_schema(value):
+            # The Gemini generateContent endpoint rejects additional_properties in
+            # function schemas. Runtime Pydantic validation remains authoritative.
+            if isinstance(value, dict):
+                return {key: gemini_schema(item) for key, item in value.items()
+                        if key not in {"additionalProperties", "additional_properties"}}
+            if isinstance(value, list):
+                return [gemini_schema(item) for item in value]
+            return value
         for tool in tools:
-            schema = tool.parameters
+            schema = gemini_schema(tool.parameters)
             declarations.append(
                 types.FunctionDeclaration(
                     name=tool.name,

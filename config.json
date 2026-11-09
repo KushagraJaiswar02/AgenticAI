@@ -1,0 +1,10 @@
+{
+  "youtube_app": {
+    "executable": "C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe",
+    "arguments": [
+      "--profile-directory=Default",
+      "--app-id=agimnkijcaahngcdmfeangaknmldooml"
+    ],
+    "smtc_app_id": "Chrome._crx_agimnkijcamfeangaknmldooml"
+  }
+}

@@ -34,6 +34,7 @@ from app.youtube_tools import create_youtube_tools
 from app.session import ConversationState
 from app.youtube.service import YouTubeService
 from app.youtube.tools import OpenChannelTool, LatestTool, PlaylistsTool, PlayTool
+from app.youtube.media_tools import create_media_tools
 
 
 def _log_ollama_status(settings, logger) -> None:
@@ -85,6 +86,7 @@ def main() -> int:
             LatestTool(youtube_service, state.youtube),
             PlaylistsTool(youtube_service, state.youtube),
             PlayTool(youtube_service, state.youtube),
+            *create_media_tools(state.youtube, youtube_service.api),
         ]
     )
     orchestrator = Orchestrator(

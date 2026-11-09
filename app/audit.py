@@ -10,7 +10,7 @@ from typing import Any
 from app.browser_security import BROWSER_TOOL_NAMES
 from app.youtube_identity import YOUTUBE_TOOLS
 
-YOUTUBE_AUDIT_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}
+YOUTUBE_AUDIT_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play", "youtube_status", "youtube_pause", "youtube_resume", "youtube_seek", "youtube_video_details"}
 
 class AuditLogger:
     def __init__(self, logger: logging.Logger | None = None) -> None:

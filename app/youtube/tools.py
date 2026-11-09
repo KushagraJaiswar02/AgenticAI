@@ -99,11 +99,14 @@ class PlayInput(BaseModel):
     open_in: OpenIn = Field(default="app", description="Use brave only if the user explicitly requests Brave or the browser; otherwise omit.")
 
 
-def _open(url, open_in, *, tool_name, video=False):
+def _open(url, open_in, *, tool_name, video=False, installed=False):
     from app.youtube.launcher import launch
     chosen = open_in or "app"
     try:
-        launch(url, chosen, tool_name=tool_name)
+        if installed and chosen == "app":
+            launch(url, chosen, tool_name=tool_name, installed=True)
+        else:
+            launch(url, chosen, tool_name=tool_name)
     except OSError as error:
         return ToolExecutionResult(False, error=f"Could not open requested destination: {error}")
     label = "YouTube app window" if chosen == "app" else "Brave"
@@ -187,6 +190,21 @@ class PlayTool(BaseYouTubeTool):
                     raise ValueError("Invalid playlist ID")
                 first = self.service.first_video(identifier)
                 url = video_url(first, identifier)
-            return _open(url, arguments.open_in, tool_name=self.name, video=True)
+            result = _open(url, arguments.open_in, tool_name=self.name, video=True, installed=(arguments.kind == "video" and ref == "latest"))
+            if result.success and arguments.kind == "video":
+                self.state.playback_destination = arguments.open_in or "app"
+                self.state.playback_title = next((t for vid, t in values if vid == identifier), None)
+                # The installed app ignores video URLs, so its current ID is unknown.
+                self.state.playback_video_id = identifier if arguments.open_in == "brave" else None
+            if result.success and arguments.kind == "video" and ref == "latest":
+                from app.media_session import verify_playback
+                from app.media_session import configured_app_id
+                app_id = configured_app_id() if arguments.open_in != "brave" else "Brave"
+                title = values[0][1] if values else ""
+                verification = verify_playback(app_id, title)
+                result.data["playback_verification"] = verification.to_dict()
+                result.data["message"] = ("Playing (verified)" if verification.outcome == "verified"
+                                          else "Opened, playback not verified: " + verification.reason)
+            return result
         except (YouTubeError, ValueError) as error:
             return ToolExecutionResult(False, error=str(error))

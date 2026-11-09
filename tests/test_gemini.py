@@ -251,3 +251,17 @@ def test_gemini_failure_is_structured() -> None:
 def test_gemini_malformed_response_is_rejected() -> None:
     with pytest.raises(InvalidProviderResponseError, match="invalid response"):
         provider(FakeModels(SimpleNamespace(text=None))).generate("hello")
+
+
+def test_function_schema_drops_unsupported_extra_properties_without_mutating():
+    from app.gemini_provider import GeminiProvider
+    from app.llm import ToolDefinition
+    schema = {"type": "object", "additionalProperties": False,
+              "properties": {"nested": {"type": "object", "additionalProperties": False,
+                                         "properties": {"target": {"type": "string", "enum": ["app", "brave"]}}}}}
+    definition = ToolDefinition(name="sample", description="example", parameters=schema)
+    declaration = GeminiProvider._to_tool_declarations([definition])[0]
+    converted = declaration.model_dump(by_alias=True, exclude_none=True)
+    assert "additionalProperties" not in str(converted) and "additional_properties" not in str(converted)
+    assert schema["additionalProperties"] is False
+    assert converted["parameters"]["properties"]["nested"]["properties"]["target"]["enum"] == ["app", "brave"]

@@ -17,6 +17,10 @@ class YouTubeState:
     playlist_offset: int = 0
     updated_at: int = 0
     turn: int = 0
+    playback_destination: str | None = None
+    playback_title: str | None = None
+    playback_video_id: str | None = None
+    metadata_cache: dict = field(default_factory=dict)
 
     def touch(self):
         self.updated_at = self.turn

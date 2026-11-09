@@ -36,7 +36,7 @@ from app.policy import ConfirmationRequiredError, PolicyDeniedError
 from app.provider_failures import ProviderUnavailableError
 from app.provider_manager import ProviderManager
 from app.research_budget import ResearchBudget, ResearchLimitReached, ResearchLimits, active_research
-from app.session import ConversationState, PendingConfirmation
+from app.session import ConversationState, PendingConfirmation, PendingClarification, resolve_clarification
 from app.filesystem_context import AmbiguousFilesystemReferenceError, MissingFilesystemReferenceError
 from app.youtube_api import youtube_request_budget
 from app.youtube_evidence import (
@@ -146,7 +146,20 @@ class Orchestrator:
         if self._state.pending_confirmation is not None and normalized.strip().lower() in {"y", "yes", "proceed", "no", "n"}:
             return self._resolve_pending_confirmation(normalized)
         request_id = str(uuid.uuid4())
+        pending_answer = self._continue_clarification(normalized, request_id)
+        if pending_answer is not None:
+            return self._record_response(normalized, pending_answer)
         events: list[ConversationMessage] = []
+        direct_media = self._media_request(normalized)
+        if direct_media and self._tool_registry.get(direct_media.name):
+            self._state.record_tool_call(direct_media.name, direct_media.arguments, events=events)
+            result = self._execute_with_confirmation(direct_media.name, direct_media.arguments, request_id=request_id)
+            self._state.record_tool_result(direct_media.name, result.as_dict(), events=events)
+            data = result.data or {}
+            reply = (self._save_clarification(normalized, direct_media, data, request_id)
+                     if data.get("status") == "needs_choice" else self._render_media_result(result))
+            self._state.record_turn(normalized, reply, tool_events=events)
+            return reply
         conversation = self._state.recent_messages()
         youtube = self._state.youtube
         if youtube.last_channel_candidates and youtube.turn - youtube.candidates_updated_at <= 10:
@@ -203,6 +216,90 @@ class Orchestrator:
         finally:
             if events:
                 self._state.record_turn(normalized, "The request stopped before it could finish.", tool_events=events)
+
+    @staticmethod
+    def _media_request(prompt):
+        text = prompt.casefold()
+        fields = []
+        for pattern, field in ((r"\bviews?\b", "views"), (r"\blikes?\b", "likes"),
+                               (r"\bdescription\b", "description"), (r"\b(?:upload(?:ed)?|publish(?:ed)?)(?: date)?\b", "upload_date"),
+                               (r"\b(?:duration|length)\b", "duration")):
+            if re.search(pattern, text):
+                fields.append(field)
+        if fields and (re.search(r"\b(?:video|it|this|that|playing|watching|youtube|browser|brave)\b", text) or re.search(r"\bhow many (?:likes|views)\b", text)):
+            name = "youtube_video_details"
+            arguments = {"fields": fields}
+        elif re.match(r"^(?:please\s+)?(?:pause|stop playing)\b", text) and (re.fullmatch(r"(?:please\s+)?(?:pause|stop playing)[.!? ]*", text) or re.search(r"\b(?:video|youtube|playing|playback|app|browser|brave)\b", text)):
+            name, arguments = "youtube_pause", {}
+        elif re.match(r"^(?:please\s+)?(?:resume|unpause)\b", text) and (re.fullmatch(r"(?:please\s+)?(?:resume|unpause)[.!? ]*", text) or re.search(r"\b(?:video|youtube|playing|playback|app|browser|brave)\b", text)):
+            name, arguments = "youtube_resume", {}
+        else:
+            return None
+        if re.search(r"\b(?:brave|browser)\b", text): arguments["target"] = "brave"
+        elif re.search(r"\b(?:youtube app|the app|pwa)\b", text): arguments["target"] = "app"
+        return ToolCall(name, arguments)
+
+    @staticmethod
+    def _render_media_result(result: ToolExecutionResult) -> str:
+        data = result.data or {}
+        if not result.success:
+            return result.error or "The media request failed."
+        if data.get("message"):
+            return str(data["message"])
+        if data.get("details") is not None:
+            lines = [f"{key.replace('_', ' ').title()}: {value if value is not None else 'Unavailable'}" for key, value in data["details"].items()]
+            return "\n".join([str(data.get("title") or "Video"), *lines, str(data.get("provenance") or "")]).strip()
+        return str(data.get("reason") or "The media request could not be completed.")
+
+    def _save_clarification(self, prompt, call, data, request_id):
+        candidates = []
+        for entry in data.get("candidates", []):
+            if not isinstance(entry, dict):
+                continue
+            ident = entry.get("id") or entry.get("app")
+            label = entry.get("label") or entry.get("title") or str(ident or "")
+            if ident:
+                candidates.append({"id": str(ident).casefold() if call.name.startswith("youtube_") else str(ident), "label": str(label), "app": str(entry.get("app") or ident)})
+        if not candidates:
+            return str(data.get("message") or "Please clarify your request.")
+        slot = data.get("missing_slot") or ("target" if call.name.startswith("youtube_") else "selection")
+        self._state.pending_clarification = PendingClarification(prompt, call.name, call.name, dict(call.arguments), str(slot), candidates, request_id, self._state.conversation_id)
+        return str(data.get("message") or "Which option do you mean?")
+
+    def _continue_clarification(self, answer, request_id):
+        pending = self._state.pending_clarification
+        if pending is None:
+            return None
+        if time.time() - pending.created_at > self._state.clarification_timeout_seconds:
+            self._state.pending_clarification = None
+            return None
+        if re.fullmatch(r"(?:please )?(?:cancel(?: that| it| the request)?|forget (?:it|that|that request)|never ?mind)[.! ]*", answer, re.I):
+            self._state.pending_clarification = None
+            return "Cancelled the pending request."
+        classification, candidate = resolve_clarification(answer, pending.candidates)
+        if candidate is None:
+            if re.match(r"^(?:instead\b|new (?:request|question)\b|change (?:the )?subject\b|(?:tell me|calculate|search for|what(?:'s| is) the (?:weather|time))\b)", answer, re.I):
+                self._state.pending_clarification = None
+                return None
+            options = "; ".join(f"{i}. {x['app']}: {x['label']}" for i, x in enumerate(pending.candidates, 1))
+            return f"Which option do you mean? {options}"
+        arguments = dict(pending.arguments)
+        arguments[pending.missing_slot] = candidate["id"]
+        if pending.action.startswith("youtube_") and pending.missing_slot == "target":
+            self._state.youtube.clarification_expected_title = candidate["label"]
+        try:
+            self._state.record_tool_call(pending.action, arguments)
+            result = self._execute_with_confirmation(pending.action, arguments, request_id=request_id)
+            self._state.record_tool_result(pending.action, result.as_dict())
+        finally:
+            self._state.youtube.clarification_expected_title = None
+        data = result.data or {}
+        if data.get("status") == "needs_choice":
+            return self._save_clarification(pending.original_request, ToolCall(pending.action, arguments), data, pending.request_id)
+        self._state.pending_clarification = None
+        if pending.action.startswith("youtube_"):
+            return self._render_media_result(result)
+        return self._tool_success_summary(result) if result.success else self._tool_failure_message(pending.action, result.error)
 
     def _provider_tool_definitions(self) -> list[ToolDefinition]:
         return [tool for tool in self._tool_registry.definitions() if tool.name not in YOUTUBE_TOOLS]
@@ -420,6 +517,11 @@ class Orchestrator:
             observation_only = False
             duplicate_navigation = False
             original = response.tool_call
+            if original is not None and original.name in {"youtube_pause", "youtube_resume", "youtube_seek"}:
+                requested = self._media_request(prompt)
+                seek_requested = original.name == "youtube_seek" and bool(re.search(r"\b(?:seek|rewind|fast.forward|skip (?:ahead|back))\b", prompt, re.I))
+                if not seek_requested and (requested is None or requested.name != original.name):
+                    return "I did not change playback because that action was not requested."
             if original is None:
                 break
             if original.name in YOUTUBE_TOOLS:
@@ -529,6 +631,10 @@ class Orchestrator:
                     if not result.success:
                         payload = result.as_dict()
                     self._state.record_tool_result(tool_call.name, payload, events=events)
+                    if (result.data or {}).get("status") == "needs_choice":
+                        return self._save_clarification(prompt, tool_call, result.data, request_id)
+                    if tool_call.name in {"youtube_status", "youtube_pause", "youtube_resume", "youtube_seek", "youtube_video_details"}:
+                        return self._render_media_result(result)
                     if tool_call.name in {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}:
                         return self._render_youtube_conversation(result)
                     if not result.success:
@@ -961,7 +1067,18 @@ class Orchestrator:
     def _execute_with_confirmation(self, name: str, arguments: dict, *, request_id: str, completed_actions: set[str] | None = None) -> ToolExecutionResult:
         try:
             return self._tool_registry.execute(name, arguments, request_id=request_id, provider=type(self._llm).__name__, completed_actions=completed_actions)
-        except (AmbiguousFilesystemReferenceError, MissingFilesystemReferenceError) as exc:
+        except AmbiguousFilesystemReferenceError as exc:
+            context = self._state.filesystem_context
+            paths = [path for path in (context.recent_paths if context else []) if path.exists()][:10]
+            slot = "source" if name in {"move_file", "rename_file"} else "path"
+            tool = self._tool_registry.get(name)
+            if tool and tool.input_model and slot not in tool.input_model.model_fields:
+                slot = "location" if "location" in tool.input_model.model_fields else "path"
+            if paths and tool and tool.input_model and slot in tool.input_model.model_fields:
+                return ToolExecutionResult(success=False, data={"status": "needs_choice", "missing_slot": slot,
+                    "candidates": [{"id": str(path), "label": path.name} for path in paths], "message": str(exc)}, error=str(exc))
+            return ToolExecutionResult(success=False, error=str(exc))
+        except MissingFilesystemReferenceError as exc:
             return ToolExecutionResult(success=False, error=str(exc))
         except ConfirmationRequiredError as exc:
             if self._confirmation_callback is None:
@@ -993,7 +1110,8 @@ class Orchestrator:
                 return "\n".join(lines)
             return _display(data.get("message") or "Opened the channel.", 400)
         if result.tool_name == "youtube_play":
-            return _display(data.get("message") or "Opened.", 400).split("; playback should start automatically")[0].rstrip(".") + "."
+            message = _display(data.get("message") or "Opened.", 400).split("; playback should start automatically")[0]
+            return message.rstrip(".") + "."
         if result.tool_name == "youtube_list_playlists":
             lines = [f"Playlists ({data.get('total_matches', 0)} matches):"]
             for item in data.get("playlists", []):

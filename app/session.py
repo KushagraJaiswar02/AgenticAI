@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import shlex
+import time
+import uuid
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -17,7 +20,7 @@ from app.path_resolver import PathResolver
 from app.youtube_identity import YOUTUBE_TOOLS
 from app.youtube.state import YouTubeState
 
-YOUTUBE_SESSION_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play"}
+YOUTUBE_SESSION_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play", "youtube_status", "youtube_pause", "youtube_resume", "youtube_seek", "youtube_video_details"}
 
 
 @dataclass
@@ -25,6 +28,46 @@ class PendingConfirmation:
     tool_name: str
     arguments: dict[str, Any]
     request: ConfirmationRequest
+
+
+@dataclass
+class PendingClarification:
+    original_request: str
+    intent: str
+    action: str
+    arguments: dict[str, Any]
+    missing_slot: str
+    candidates: list[dict[str, str]]
+    request_id: str
+    conversation_id: str
+    created_at: float = field(default_factory=time.time)
+    status: str = "awaiting_user"
+
+
+def resolve_clarification(answer: str, candidates: list[dict[str, str]]) -> tuple[str, dict[str, str] | None]:
+    text = " ".join(answer.casefold().split()).strip(" .,!?")
+    text = __import__("re").sub(r"\bepisode one\b", "episode 1", text)
+    words = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
+    match = __import__("re").search(r"\b(\d+|first|1st|second|2nd|third|3rd|fourth|4th)\b", text)
+    if match:
+        n = int(match[1]) if match[1].isdigit() else words[match[1]]
+        if 1 <= n <= len(candidates):
+            return "ordinal", candidates[n - 1]
+    tokens = set(__import__("re").findall(r"[\w]+", text)) - {"the", "one", "video", "session", "please", "in", "on", "choose", "select", "that"}
+    scored = []
+    for candidate in candidates:
+        aliases = [candidate.get("id", ""), candidate.get("label", ""), candidate.get("app", "")]
+        aliases = [__import__("re").sub(r"\bepisode one\b", "episode 1", str(a).casefold()) for a in aliases if a]
+        exact = any(text == a for a in aliases)
+        meaningful = set().union(*(set(__import__("re").findall(r"[\w]+", a)) for a in aliases))
+        overlap = len(tokens & meaningful)
+        if exact or (tokens and tokens <= meaningful):
+            scored.append((100 if exact else overlap, candidate))
+    if not scored:
+        return "no_match", None
+    highest = max(x[0] for x in scored)
+    matches = [candidate for score, candidate in scored if score == highest]
+    return ("exact" if highest == 100 else "partial", matches[0]) if len(matches) == 1 else ("ambiguous", None)
 
 
 @dataclass
@@ -37,6 +80,9 @@ class ConversationState:
     pending_tool_events: list[ConversationMessage] = field(default_factory=list)
     history_limit: int = 10
     pending_confirmation: PendingConfirmation | None = None
+    conversation_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    pending_clarification: PendingClarification | None = None
+    clarification_timeout_seconds: float = field(default_factory=lambda: float(os.getenv("JARVIS_CLARIFICATION_TIMEOUT_SECONDS", "600")))
 
     def record_turn(self, user_message: str, assistant_message: str, *, tool_events: list[ConversationMessage] | None = None) -> None:
         events = self.pending_tool_events if tool_events is None else tool_events

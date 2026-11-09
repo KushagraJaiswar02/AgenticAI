@@ -154,26 +154,20 @@ class ToolRegistry:
 
     def definitions(self) -> list[ToolDefinition]:
         """Expose the registry's tool schemas to provider-neutral LLM calls."""
-        return [
-            ToolDefinition(
-                name=tool.name,
-                description=tool.description,
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        name: {
-                            "type": value.get("type", "string"),
-                            "description": value.get("description", ""),
-                            **({"items": value["items"]} if "items" in value else {}),
-                        }
-                        for name, value in getattr(tool.input_model, "model_json_schema", lambda: {"properties": {}})().get("properties", {}).items()
-                    },
-                    "required": getattr(tool.input_model, "model_json_schema", lambda: {"required": []})().get("required", []),
-                },
-                risk_level=tool.risk_level.value,
-            )
-            for tool in self._tools.values()
-        ]
+        def schema_for(model):
+            if model is None:
+                return {"type": "object", "properties": {}}
+            schema = model.model_json_schema()
+            def clean(value):
+                if isinstance(value, dict):
+                    return {key: clean(item) for key, item in value.items() if key != "title"}
+                if isinstance(value, list):
+                    return [clean(item) for item in value]
+                return value
+            return clean(schema)
+        return [ToolDefinition(name=tool.name, description=tool.description,
+                               parameters=schema_for(tool.input_model), risk_level=tool.risk_level.value)
+                for tool in self._tools.values()]
 
     def execute(self, name: str, arguments: dict[str, Any], **kwargs) -> ToolExecutionResult:
         call_id = str(uuid.uuid4())
