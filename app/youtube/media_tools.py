@@ -5,7 +5,7 @@ from typing import Literal
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from app.media_session import configured_app_id, normalize_title, estimate_position, _manager, _snapshot
+from app.media_session import configured_app_id, normalize_title, normalize_channel, estimate_position, _manager, _snapshot, eligible_youtube_app_ids
 from app.policy import RiskLevel
 from app.tools import Tool, ToolExecutionResult
 
@@ -13,6 +13,7 @@ from app.tools import Tool, ToolExecutionResult
 class Empty(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target: Literal["auto", "app", "brave"] = Field(default="auto", description="Use app or brave only when the user explicitly chooses that target; otherwise use auto.")
+    reference: bool = Field(default=False, description="Resolve an explicit reference to the previously verified video.")
 
 
 class SeekInput(Empty):
@@ -27,15 +28,14 @@ class SeekInput(Empty):
 
 
 def _label(snapshot, app_id):
-    return "app" if snapshot.app_id == app_id else "Brave"
+    return "Brave" if snapshot.app_id == 'Brave' else "app"
 
 
 def _candidates(pairs, app_id, target="auto"):
-    allowed = {app_id, "Brave"}
+    allowed = eligible_youtube_app_ids(app_id)
     candidates = [(s, x) for s, x in pairs if x.app_id in allowed]
     if target != "auto":
-        target_id = app_id if target == "app" else "Brave"
-        candidates = [(s, x) for s, x in candidates if x.app_id == target_id]
+        candidates = [(s, x) for s, x in candidates if (x.app_id != 'Brave') == (target == 'app')]
     return candidates
 
 
@@ -87,6 +87,39 @@ class MediaController:
         manager = await self.manager_factory()
         pairs = [(s, await self.snapshot(s)) for s in manager.get_sessions()]
         app_id = configured_app_id()
+        if getattr(args, 'reference', False) or (action in {'pause', 'resume', 'seek'} and self.state.references.focus.get('youtube_video')):
+            def validate(ref):
+                app_sessions = [(s, snap) for s, snap in pairs if snap.app_id in eligible_youtube_app_ids(app_id)]
+                expected_channel = normalize_channel(ref.data.get('channel_name'))
+                matches = [snap for _, snap in app_sessions if normalize_title(snap.title) == normalize_title(ref.title)
+                           and (not normalize_channel(snap.artist) or not expected_channel or normalize_channel(snap.artist) == expected_channel)]
+                if matches:
+                    return True, None
+                if len(app_sessions) == 1:
+                    snap = app_sessions[0][1]
+                    return False, f"{snap.title} ({snap.artist})" if snap.artist else snap.title
+                return False, None
+            focus = self.state.references.focus.get('youtube_video')
+            verified_refs = self.state.references.slots.get('youtube_video', [])
+            if action in {'pause', 'resume', 'seek'} and focus and not verified_refs:
+                valid, current = validate(focus)
+                if not valid:
+                    return {'status': 'unavailable', 'message': "I couldn't confirm that video is playing."}
+                ref, status = focus, 'verified'
+            else:
+                ref, status, current = self.state.references.resolve(action, 'it', validate)
+            if ref is None:
+                if status == 'changed':
+                    previous_ref = self.state.references.slots['youtube_video'][0]
+                    previous = previous_ref.title
+                    if previous_ref.data.get('channel_name'):
+                        previous += f" ({previous_ref.data['channel_name']})"
+                    return {'status': 'needs_choice', 'message': f"That's now '{current}', not '{previous}'. Do you mean this one?"}
+                return {'status': 'needs_choice', 'message': 'Which video do you mean? I cannot verify the previously opened video.'}
+            expected_channel = normalize_channel(ref.data.get('channel_name'))
+            pairs = [(s, snap) for s, snap in pairs if snap.app_id in eligible_youtube_app_ids(app_id)
+                     and normalize_title(snap.title) == normalize_title(ref.title)
+                     and (not normalize_channel(snap.artist) or not expected_channel or normalize_channel(snap.artist) == expected_channel)]
         selected, problem = _selection(pairs, app_id, action, getattr(args, "target", "auto"))
         if selected is None:
             if problem.get("status") == "needs_choice":
@@ -99,7 +132,7 @@ class MediaController:
         expected = getattr(self.state, "clarification_expected_title", None)
         if expected and normalize_title(expected) != normalize_title(before.title):
             return {"status": "unavailable", "message": "The selected session changed; please request the action again."}
-        chosen = "app" if before.app_id == app_id else "brave"
+        chosen = "brave" if before.app_id == 'Brave' else "app"
         label = _label(before, app_id)
         position = estimate_position(before)
         if action == "status":
@@ -200,6 +233,7 @@ class MediaController:
 
 class DetailsInput(Empty):
     fields: list[Literal["views", "likes", "description", "upload_date", "duration"]] = Field(default_factory=list, max_length=5)
+    video: str | None = Field(default=None, max_length=2048)
 
 
 class MediaTool(Tool):
@@ -219,6 +253,11 @@ class StatusTool(MediaTool):
     name = "youtube_status"
     description = "Read YouTube media session status and position without fetching video details. Set target app or brave only when the user explicitly chose it; otherwise use auto."
     action = "status"
+    def execute(self, arguments):
+        focus = self.controller.state.references.focus.get('youtube_video')
+        if arguments.reference and focus:
+            return ToolExecutionResult(True, {'message': f"Focused video: {focus.title}"})
+        return super().execute(arguments)
 class PauseTool(MediaTool):
     name = "youtube_pause"
     description = "Pause a YouTube session. Set target app or brave only when the user explicitly chose it; otherwise use auto and ask when multiple sessions match."
@@ -240,6 +279,26 @@ class DetailsTool(MediaTool):
     input_model = DetailsInput
     risk_level = RiskLevel.SAFE
     action = "details"
+    def execute(self, arguments):
+        from app.youtube_identity import video_id
+        focus = self.controller.state.references.focus.get('youtube_video')
+        if arguments.video or (arguments.reference and focus):
+            try:
+                identifier = video_id(arguments.video) if arguments.video else focus.id
+                metadata = self.controller.api.metadata([identifier]).get(identifier)
+                if not metadata:
+                    return ToolExecutionResult(False, error='The YouTube video was not found.')
+                self.controller.state.references.set_focus('youtube_video', identifier,
+                    metadata.get('title') or (focus.title if focus and focus.id == identifier else identifier), metadata)
+                field_map = {'views': 'view_count', 'likes': 'like_count', 'description': 'description',
+                             'upload_date': 'published_at', 'duration': 'duration'}
+                fields = arguments.fields or list(field_map)
+                return ToolExecutionResult(True, {'title': metadata.get('title') or identifier,
+                    'details': {key: metadata.get(field_map[key]) for key in fields}, 'provenance': 'YouTube API'})
+            except Exception as exc:
+                from app.youtube_api import YouTubeError
+                return ToolExecutionResult(False, error=str(exc) if isinstance(exc, (ValueError, YouTubeError)) else 'YouTube video details are unavailable.')
+        return super().execute(arguments)
 
 
 def create_media_tools(state, api):

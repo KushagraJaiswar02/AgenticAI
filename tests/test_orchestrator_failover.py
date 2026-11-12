@@ -44,6 +44,6 @@ def test_tool_is_not_reexecuted_when_continuation_fails():
     manager = ProviderManager([("first", first), ("second", second)])
     orchestrator = Orchestrator(manager, ToolRegistry([tool]))
 
-    assert orchestrator.process("count") == 'The provider could not finish the response.\nResult: 1'
+    assert '"result": 1' in orchestrator.process("count")
     assert tool.count == 1
     assert len(second.calls) == 0

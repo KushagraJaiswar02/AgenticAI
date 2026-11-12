@@ -3,17 +3,44 @@
 from __future__ import annotations
 
 import shutil
+import fnmatch
+import os
+import time
+from datetime import datetime, timezone
 from os.path import normcase
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.filesystem_security import FilesystemBoundary
+from app.filesystem_security import FilesystemBoundary, FilesystemBoundaryError
 from app.filesystem_context import FilesystemContext
 from app.path_resolver import PathResolver
 from app.tools import Tool, ToolArgumentError, ToolExecutionError, ToolExecutionResult
 from app.policy import RiskLevel
+
+SEARCH_EXCLUDED_DIRS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build", ".next", ".cache"})
+SEARCH_TIMEOUT_SECONDS = 10.0
+
+
+def _walk_files(root: Path, boundary: FilesystemBoundary):
+    """Yield authorized regular files and fail closed if traversal is incomplete."""
+    deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
+    def onerror(error):
+        raise ToolExecutionError(f"Workspace search could not complete: {error.strerror or 'filesystem error'}")
+    for directory, dirs, names in os.walk(root, followlinks=False, onerror=onerror):
+        if time.monotonic() >= deadline:
+            raise ToolExecutionError("Workspace search exceeded the 10-second limit; no file was selected")
+        dirs[:] = [name for name in dirs if name.casefold() not in SEARCH_EXCLUDED_DIRS and not (Path(directory) / name).is_symlink()]
+        for name in names:
+            if time.monotonic() >= deadline:
+                raise ToolExecutionError("Workspace search exceeded the 10-second limit; no file was selected")
+            try:
+                candidate = boundary.resolve(Path(directory) / name, must_exist=True)
+                if candidate.is_file():
+                    yield candidate
+            except (FilesystemBoundaryError, OSError):
+                continue
 
 
 class PathInput(BaseModel):
@@ -164,9 +191,8 @@ class SearchFilesTool(FilesystemTool):
         if not root.is_dir() or not pattern or len(pattern) > 200:
             raise ToolArgumentError("Search requires a directory and a bounded pattern")
         matches = [
-            {"name": item.name, "path": str(self.boundary.resolve(item)), "is_file": True}
-            for item in root.rglob(pattern)
-            if item.is_file() and self.boundary.resolve(item).is_file()
+            {"name": item.name, "path": str(item), "is_file": True}
+            for item in _walk_files(root, self.boundary) if fnmatch.fnmatch(item.name, pattern)
         ]
         self.context.remember_directory(root)
         return ToolExecutionResult(True, {"root": str(root), "matches": matches[:1000]})
@@ -178,8 +204,59 @@ class ReadFileTool(FilesystemTool):
     input_model = PathInput
     risk_level = RiskLevel.SAFE
 
+    def normalize_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(arguments)
+        raw = normalized.get('path')
+        if raw and not Path(raw).expanduser().is_absolute():
+            cwd_candidate = self._path(raw)
+            if not cwd_candidate.exists():
+                project_candidate = self.boundary.resolve(self.context.project_root / raw)
+                if project_candidate.exists():
+                    normalized['path'] = str(project_candidate)
+        return super().normalize_arguments(normalized)
+
     def execute(self, arguments: PathInput | dict[str, Any]) -> ToolExecutionResult:
-        path = self._path(arguments.path if isinstance(arguments, PathInput) else arguments["path"], exists=True)
+        return self._execute_read(arguments)
+
+    def execute_with_dependencies(self, arguments, run_dependency):
+        return self._execute_read(arguments, run_dependency=run_dependency)
+
+    def _execute_read(self, arguments, *, run_dependency=None) -> ToolExecutionResult:
+        requested = arguments.path if isinstance(arguments, PathInput) else arguments["path"]
+        path = self._path(requested)
+        if not path.exists():
+            filename = Path(requested).name
+            matches, suggestions = [], []
+            for candidate in _walk_files(self.context.workspace_root, self.boundary):
+                if candidate.name.casefold() == filename.casefold():
+                    matches.append(candidate)
+                elif candidate.stem.casefold() == Path(filename).stem.casefold() and candidate.suffix.casefold() != Path(filename).suffix.casefold():
+                    suggestions.append(candidate)
+            def rank(candidate):
+                try:
+                    inside = candidate.is_relative_to(self.context.project_root)
+                    stat = candidate.stat()
+                    return (not inside, len(candidate.relative_to(self.context.workspace_root).parts), -stat.st_mtime, str(candidate).casefold())
+                except (OSError, ValueError):
+                    return (True, 999999, 0, str(candidate).casefold())
+            matches = sorted(set(matches), key=rank)
+            if not matches:
+                return ToolExecutionResult(True, {'status': 'not_found', 'requested': filename,
+                    'suggestions': [str(item) for item in sorted(set(suggestions), key=rank)[:3]],
+                    'message': f"'{filename}' was not found in the workspace."})
+            if len(matches) > 1:
+                candidates = []
+                for item in matches[:8]:
+                    stat = item.stat()
+                    candidates.append({'path': str(item), 'size': stat.st_size,
+                                       'last_modified': datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()})
+                result = {'status': 'ambiguous', 'candidates': candidates, 'total_count': len(matches)}
+                if len(matches) > 8:
+                    result['more'] = f'[{len(matches) - 8} more not shown]'
+                return ToolExecutionResult(True, result)
+            path = self.boundary.resolve(matches[0], must_exist=True)
+            if run_dependency is not None:
+                return run_dependency('read_file', {'path': str(path)})
         if not path.is_file() or path.stat().st_size > 1_000_000:
             raise ToolArgumentError("Only files up to 1 MB can be read")
         try:

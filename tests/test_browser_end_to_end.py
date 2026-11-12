@@ -835,7 +835,7 @@ def test_failed_provider_continuation_cannot_repeat_real_navigation(browser, sit
     backup = FakeLLMProvider([call("open_url", {"url": base + "/once"})])
     manager = ProviderManager([("scripted", primary), ("backup", backup)])
     output = Orchestrator(manager, registry).process("Open once")
-    assert output == "The open_url tool completed, but the provider could not finish the response."
+    assert "The provider could not finish the response" in output and '"status": "navigated"' in output
     assert primary.calls[1].tool_result["url"] == base + "/once"
     assert backup.calls == []
     assert hits.count("/once") == 1
@@ -877,7 +877,8 @@ def test_autonomous_research_locates_sources_without_model_tool_calls(
         LLMResponse(text="Research synthesis"),
     ])
 
-    output = Orchestrator(ProviderManager([("scripted", provider)]), registry).process(request_text)
+    output = Orchestrator(ProviderManager([("scripted", provider)]), registry,
+                          research_limits=ResearchLimits(iterations=24)).process(request_text)
 
     assert output == "Research synthesis"
     assert len(provider.calls) == 2 and all(not request.tools for request in provider.calls)

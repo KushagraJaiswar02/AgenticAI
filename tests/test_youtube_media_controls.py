@@ -110,6 +110,83 @@ def multi_controller(snapshots, after=None, api=None):
     c = MediaController(YouTubeState(), api or Mock(), factory, snapshot, delay=0)
     return c, sessions
 
+
+def test_verified_reference_targets_only_bound_session():
+    from app.youtube.media_tools import Empty
+    app = snap(title='Title', session_id='one')
+    other = snap(app_id='Brave', title='Other')
+    c, sessions = multi_controller([app, other], [replace(app, playback_status=5), other])
+    c.state.references.bind('youtube_video', 'abcdefghijk', 'Title', {'app_id': APP, 'smtc_session_id': 'one', 'channel_name': 'Channel', 'channel_id': 'UC1', 'channel_verified': True, 'write_ok': True}, verified=True)
+    result = c.run('pause', Empty(reference=True))
+    assert result['status'] == 'confirmed'
+    sessions[0].try_pause_async.assert_awaited_once()
+    sessions[1].try_pause_async.assert_not_awaited()
+
+
+def test_unverified_or_changed_reference_does_not_pause():
+    from app.youtube.media_tools import Empty
+    c, sessions = multi_controller([snap(title='Another video', session_id='one')])
+    assert 'Which video' in c.run('pause', Empty(reference=True))['message']
+    c.state.references.bind('youtube_video', 'abcdefghijk', 'Original', {'app_id': APP, 'smtc_session_id': 'one', 'channel_name': 'Channel', 'channel_id': 'UC1', 'channel_verified': True, 'write_ok': True}, verified=True)
+    result = c.run('pause', Empty(reference=True))
+    assert 'Another video' in result['message'] and 'Original' in result['message']
+    sessions[0].try_pause_async.assert_not_awaited()
+
+
+def test_missing_artist_reference_allows_media_control_without_write_permission():
+    from app.youtube.media_tools import Empty
+    current = snap(title='Title', artist='', session_id='one')
+    c, sessions = multi_controller([current], [replace(current, playback_status=5)])
+    ref = c.state.references.bind('youtube_video', 'abcdefghijk', 'Title',
+                                  {'app_id': APP, 'smtc_session_id': 'one', 'channel_name': 'Channel', 'channel_id': 'UC1', 'write_ok': False}, verified=True)
+    assert c.run('pause', Empty(reference=True))['status'] == 'confirmed'
+    assert ref.data['write_ok'] is False
+    sessions[0].try_pause_async.assert_awaited_once()
+
+
+def test_same_title_wrong_channel_is_not_controlled():
+    from app.youtube.media_tools import Empty
+    c, sessions = multi_controller([snap(title='Title', artist='Other', session_id='one')])
+    c.state.references.bind('youtube_video', 'abcdefghijk', 'Title',
+                            {'app_id': APP, 'smtc_session_id': 'one', 'channel_name': 'Channel', 'channel_id': 'UC1', 'channel_verified': True, 'write_ok': True}, verified=True)
+    assert c.run('pause', Empty(reference=True))['status'] == 'needs_choice'
+    sessions[0].try_pause_async.assert_not_awaited()
+
+
+def test_missing_artist_does_not_prevent_session_level_control():
+    from app.youtube.media_tools import Empty
+    c, sessions = multi_controller([snap(title='Title', artist='', session_id='one')])
+    c.state.references.bind('youtube_video', 'abcdefghijk', 'Title',
+                            {'app_id': APP, 'smtc_session_id': 'one', 'channel_name': 'Channel', 'channel_id': 'UC1', 'channel_verified': True, 'write_ok': True}, verified=True)
+    assert c.run('pause', Empty(reference=True))['status'] == 'requested, not confirmed'
+    sessions[0].try_pause_async.assert_awaited_once()
+
+
+def test_same_app_multiple_sessions_are_not_guessed():
+    from app.youtube.media_tools import Empty
+    c, sessions = multi_controller([snap(title='Title', session_id='one'), snap(title='Title', session_id='two')])
+    c.state.references.bind('youtube_video', 'abcdefghijk', 'Title', {'app_id': APP, 'smtc_session_id': 'one', 'channel_name': 'Channel', 'channel_id': 'UC1', 'channel_verified': True, 'write_ok': True}, verified=True)
+    assert 'Which session' in c.run('pause', Empty(reference=True))['message']
+    for session in sessions:
+        session.try_pause_async.assert_not_awaited()
+
+
+def test_changed_video_question_is_pending_and_yes_does_not_bypass_verification():
+    from app.fake_provider import FakeLLMProvider
+    from app.orchestrator import Orchestrator
+    from app.session import ConversationState
+    from app.tools import ToolRegistry
+    from app.youtube.media_tools import PauseTool
+    c, sessions = multi_controller([snap(title='Another video', session_id='one')])
+    c.state.references.bind('youtube_video', 'abcdefghijk', 'Original', {'app_id': APP, 'smtc_session_id': 'one', 'channel_name': 'Channel', 'channel_id': 'UC1', 'channel_verified': True, 'write_ok': True}, verified=True)
+    state = ConversationState(youtube=c.state)
+    agent = Orchestrator(FakeLLMProvider([]), ToolRegistry([PauseTool(c)]), state=state)
+    assert 'Do you mean this one?' in agent.process('pause it')
+    assert state.pending_clarification and state.pending_clarification.owning_tool == 'youtube_pause'
+    assert 'verify' in agent.process('yes')
+    assert state.pending_clarification is None
+    sessions[0].try_pause_async.assert_not_awaited()
+
 def test_both_playing_needs_choice_no_action():
     c, sessions = multi_controller([snap(title="App title"), snap(app_id="Brave", title="Brave title")])
     result = c.run("pause")

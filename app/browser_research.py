@@ -14,6 +14,7 @@ from app.browser_security import BlockedBrowserDestination, InvalidBrowserURL, s
 from app.errors import ApplicationError, InvalidProviderResponseError, LLMProviderError
 from app.research_budget import ResearchBudget, ResearchLimitReached
 from app.tools import ToolExecutionResult
+from app.tool_result_compaction import compact_tool_result
 
 
 PLAN_INSTRUCTION = (
@@ -69,6 +70,7 @@ class ResearchState:
         return list(dict.fromkeys(terms))[:MAX_RESEARCH_TOPICS]
 
     def add_evidence(self, observation: dict, objectives: list[Objective]) -> list[str]:
+        observation = compact_tool_result('get_page_content', observation)
         content = observation.get("content")
         if not content or not observation.get("url"):
             return []

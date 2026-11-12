@@ -196,12 +196,12 @@ def test_history_is_bounded_and_session_state_isolated():
     first = ConversationState()
     for index in range(60):
         first.record_turn(f"user {index}", f"assistant {index}")
-    assert len(first.history) == 50
+    assert len(first.message_history) == 20
     assert [message.content for message in first.recent_messages()] == [
         value for index in range(50, 60) for value in (f"user {index}", f"assistant {index}")
     ]
     second = ConversationState()
-    assert second.history == []
+    assert second.message_history == []
     assert second.recent_messages() == []
 
 
@@ -227,7 +227,7 @@ def test_golden_create_write_read_returns_actual_content(tmp_path: Path):
 
     target = workspace / "green.txt"
     assert target.read_text(encoding="utf-8") == "hello"
-    assert final == "hello"
+    assert final.startswith(f"Read file: {target}") and final.endswith("hello")
     assert provider.calls[5].tool_result["path"] == str(target)
     assert provider.calls[5].tool_result["content"] == "hello"
 

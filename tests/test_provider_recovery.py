@@ -164,8 +164,9 @@ def test_gemini_quota_recovers_only_after_collecting_browser_evidence(stage, cap
     request_id = records[0]["request_id"]
     assert f"request_id={request_id}" in caplog.text
     if stage == "after_navigation":
-        backup_call.assert_not_called()
-        assert "Recovered summary" not in output
+        backup_call.assert_called_once()
+        assert "Recovered summary" in output
+        assert "tools" not in backup_call.call_args.kwargs
         return
 
     assert output.endswith("Recovered summary")

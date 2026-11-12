@@ -83,6 +83,17 @@ If these settings are omitted, the workspace defaults to the **parent of the pro
 
 Enable YouTube Data API v3 in a Google Cloud project and set `YOUTUBE_DATA_API_KEY` in `.env`. This is separate from model-provider credentials. Search and inspection use API quota; automatic transcript retrieval is not implemented. You can supply transcript text or a workspace file for summaries and comparisons. See the [YouTube tool guide](docs/TOOLS.md#youtube-research-tools) for syntax and limits.
 
+Ask for the public perception of a video to summarize a bounded sample of top and recent comments. The summary describes commenters, not all viewers; the compressed comments go only to an isolated model call. Results are cached for 30 minutes. A local Ollama model automatically uses batches of at most 40 comments; set `JARVIS_YOUTUBE_PERCEPTION_SMALL=1` to enable batching for another small model.
+
+To like, dislike, or clear a rating, configure a Google OAuth consent screen, add your Google account as a test user when applicable, and create a **Desktop app** OAuth client. Download its JSON outside the project directory. With the project venv active, install the command and authorize in your browser:
+
+```powershell
+python -m pip install -e . --no-deps
+jarvis youtube auth --client-secret "$env:USERPROFILE\Downloads\client_secret.json"
+```
+
+The Desktop client and tokens are kept in Windows Credential Manager, separately from the API key. Subsequent `jarvis youtube auth` runs reuse the stored client. Google can expire external Testing-mode refresh tokens after seven days; publish the app if appropriate or reauthorize when prompted. A rating is sent only for an explicit video ID/URL or after a fresh check of the bound video, then checked with YouTube's rating API. Video titles and durations are not a unique proof of video identity.
+
 ## Safety and privacy
 
 Tool arguments are validated and evaluated by a policy engine before execution. Actions that require approval prompt for confirmation tied to the specific operation; high-impact deletion requires a stronger confirmation phrase. Filesystem access is restricted to configured roots, arbitrary shell execution is not exposed, and application launching is allowlisted. Browser and other external content is treated as untrusted data. See [SECURITY.md](docs/SECURITY.md) for the design and limitations.

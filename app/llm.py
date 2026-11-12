@@ -8,6 +8,8 @@ from typing import Any
 
 from app.errors import LLMProviderError
 
+READ_FILE_AMBIGUITY_INSTRUCTION = "If read_file returns ambiguous, show the candidates as a numbered list and ask the user to pick. Never pick one yourself."
+
 
 @dataclass(frozen=True)
 class ToolDefinition:
@@ -59,6 +61,7 @@ class ConversationMessage:
 
     role: str
     content: str
+    call_id: str | None = None
 
 
 class LLMProvider(ABC):

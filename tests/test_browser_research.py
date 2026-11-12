@@ -149,7 +149,7 @@ def test_observed_index_survives_failed_scoped_search_for_missing_identifier():
         })
 
     output = run_research(
-        "Research Rules, useEffect, and useState.", ResearchBudget(ResearchLimits()), execute=execute,
+        "Research Rules, useEffect, and useState.", ResearchBudget(ResearchLimits(iterations=24)), execute=execute,
         generate=lambda message, _: json.dumps({
             "search_query": "Hook documentation", "objectives": [{"topic": topic} for topic in ("Rules", "useEffect", "useState")],
         }) if message.startswith("Research") else "Evidence summary",

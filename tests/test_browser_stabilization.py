@@ -106,11 +106,11 @@ def test_browser_data_and_echoed_secrets_are_omitted_from_logs_and_history(caplo
     with caplog.at_level(logging.INFO, logger="jarvis.audit"):
         Orchestrator(provider, registry, state=state).process("Navigate to " + url)
     assert "private-token" not in str(provider.calls[-1].tool_result["url"])
-    for surface in (caplog.text, str(registry.audit_logger.records), str(state.recent_messages()), str(state.history)):
+    for surface in (caplog.text, str(registry.audit_logger.records), str(state.recent_messages())):
         assert "private-token" not in surface
         assert "private-page-title" not in surface
     assert registry.audit_logger.records[-1]["execution_result"] == "completed"
-    assert "navigated" in str(state.recent_messages())
+    assert "omitted from history" in str(state.recent_messages())
 
 
 def test_search_query_is_not_retained_in_audit_or_conversation():

@@ -9,7 +9,7 @@ from time import monotonic
 @dataclass(frozen=True)
 class ResearchLimits:
     pages: int = 8
-    iterations: int = 24
+    iterations: int = 6
     navigations: int = 12
     evidence_chars: int = 16000
     seconds: float = 90.0

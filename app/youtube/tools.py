@@ -1,4 +1,6 @@
 """Provider-callable YouTube channel tools."""
+import html
+import os
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from app.tools import Tool, ToolExecutionResult
@@ -14,6 +16,7 @@ class ChannelInput(BaseModel):
     channel_id: str | None = Field(default=None, pattern=r"^UC[A-Za-z0-9_-]{22}$", description="Exact channel ID, when known.")
     candidate_ref: str | int | None = Field(default=None, description="One-based candidate number or ordinal from the last ambiguous channel result.")
     open_in: OpenIn = Field(default="app", description="Use brave only if the user explicitly requests Brave or the browser; otherwise omit.")
+    resolve_only: bool = Field(default=False, description="Resolve channel context without opening a window when another requested operation follows.")
 
 
 class PlaylistInput(BaseModel):
@@ -145,6 +148,9 @@ class OpenChannelTool(BaseYouTubeTool):
                 self.state.last_channel_candidates = [(item["channel_id"], item.get("title") or "", item.get("handle")) for item in channel["candidates"]]
                 self.state.candidates_updated_at = self.state.turn
                 return ToolExecutionResult(True, channel)
+            if arguments.resolve_only:
+                self.state.set_channel(channel["channel_id"], channel["title"], channel["uploads"])
+                return ToolExecutionResult(True, {"status": "resolved", "channel_id": channel["channel_id"], "title": channel["title"]})
             result = _open(channel_url(channel["channel_id"]), arguments.open_in, tool_name=self.name)
             if result.success:
                 self.state.set_channel(channel["channel_id"], channel["title"], channel["uploads"])
@@ -156,21 +162,33 @@ class OpenChannelTool(BaseYouTubeTool):
 
 class PlayTool(BaseYouTubeTool):
     name = "youtube_play"
-    description = "Open a video or playlist using kind=video or kind=playlist and ref (ID, latest, or a one-based listing position). Set open_in to brave only if the user explicitly asks for Brave or the browser; otherwise omit open_in. Ask if ambiguous; do not promise playback control. Example: play the second playlist -> kind playlist, ref 2."
+    description = "Open a video or playlist using kind=video or kind=playlist and ref (video title/search terms, ID, latest, or a one-based listing position). For a named song or video, pass its title as ref; the tool searches YouTube. Set open_in to brave only if the user explicitly asks for Brave or the browser; otherwise omit open_in. Ask if ambiguous; do not promise playback control. Example: play the second playlist -> kind playlist, ref 2."
     input_model = PlayInput
     risk_level = RiskLevel.LOW
 
     def execute(self, arguments):
         from app.youtube.launcher import video_url
-        from app.youtube_identity import VIDEO_ID
+        from app.youtube_identity import VIDEO_ID, video_id
+        from app.reference_store import normalize_video_name
+        import logging
         from app.youtube.service import PLAYLIST
         ref = str(arguments.ref).strip().lower()
         ordinals = {"first": "1", "first one": "1", "second": "2", "second one": "2", "third": "3", "third one": "3"}
         ref = ordinals.get(ref.removeprefix("the "), ref)
         values = self.state.last_videos if arguments.kind == "video" else self.state.last_playlists
+        try:
+            explicit_id = video_id(str(arguments.ref).strip()) if arguments.kind == 'video' else None
+        except ValueError:
+            explicit_id = None
         if ref == "latest" and arguments.kind != "video":
             return ToolExecutionResult(False, error="Which playlist do you mean? Specify a number or ID.")
-        if ref in {"latest", "that", "that playlist", "that video"} or ref.isdigit():
+        if explicit_id:
+            identifier = explicit_id
+        elif arguments.kind == 'video' and ref in {'it', 'this', 'that', 'this video', 'that video'} and self.state.references.focus.get('youtube_video'):
+            identifier = self.state.references.focus['youtube_video'].id
+        elif arguments.kind == 'video' and ref in {'it', 'this', 'that', 'this video', 'that video'}:
+            return ToolExecutionResult(False, error='Which video do you mean?')
+        elif ref in {"latest", "that", "that playlist", "that video"} or ref.isdigit():
             if not self.state.current():
                 return ToolExecutionResult(False, error="Which channel and item do you mean? The YouTube context is missing or stale.")
             index = int(ref) - 1 if ref.isdigit() else 0
@@ -181,30 +199,103 @@ class PlayTool(BaseYouTubeTool):
         else:
             identifier = str(arguments.ref)
         try:
+            found_title = None
+            channel_name = None
+            channel_id = None
             if arguments.kind == "video":
+                try:
+                    identifier = video_id(identifier)
+                except ValueError:
+                    pass
                 if not VIDEO_ID.fullmatch(identifier):
-                    raise ValueError("Invalid video ID")
+                    import re
+                    query = identifier.strip()
+                    if not query or len(query) > 300 or re.search(r"[\x00-\x1f\x7f]", query) or re.match(r"(?i)^(?:https?://|www\.|youtube\.com/|youtu\.be/|file:|javascript:|--)", query):
+                        raise ValueError("Provide a video title or a valid YouTube video ID")
+                    matches = self.state.references.find_recent_videos(query)
+                    if len(matches) > 1:
+                        candidates = [{'id': item.id, 'title': item.title, 'app': item.data.get('channel_name') or 'YouTube'} for item in matches]
+                        message = 'Which video do you mean?\n' + '\n'.join(f"{i}. {item['title']} ({item['app']})" for i, item in enumerate(candidates, 1))
+                        return ToolExecutionResult(True, {'status': 'needs_choice', 'missing_slot': 'ref', 'candidates': candidates, 'message': message})
+                    cached = self.state.references.video_search_cache.get(normalize_video_name(query))
+                    if matches or cached:
+                        if cached and not matches:
+                            logging.getLogger('jarvis.youtube').info('YouTube video search cache hit')
+                        chosen = matches[0] if matches else next((item for item in self.state.references.recent_videos if item.id == cached), None)
+                        identifier = matches[0].id if matches else cached
+                        found_title = chosen.title if chosen else None
+                        channel_name = chosen.data.get('channel_name') if chosen else None
+                        channel_id = chosen.data.get('channel_id') if chosen else None
+                        results = []
+                    else:
+                        results = self.service.api.search(query, limit=5).get("videos", [])
+                    if not matches and not cached:
+                        if not results:
+                            return ToolExecutionResult(False, error=f"No YouTube videos found for '{query}'.")
+                        first = results[0]
+                        identifier = first.get("video_id", "")
+                        if not isinstance(identifier, str) or not VIDEO_ID.fullmatch(identifier):
+                            raise YouTubeError("invalid_response", "YouTube returned an invalid video ID.")
+                        found_title = html.unescape(str(first.get("title") or "YouTube search result"))
+                        channel_name = html.unescape(str(first.get('channel_name') or ''))
+                        channel_id = first.get('channel_id')
+                        self.state.references.video_search_cache[normalize_video_name(query)] = identifier
                 url = video_url(identifier)
             else:
                 if not PLAYLIST.fullmatch(identifier):
                     raise ValueError("Invalid playlist ID")
                 first = self.service.first_video(identifier)
                 url = video_url(first, identifier)
-            result = _open(url, arguments.open_in, tool_name=self.name, video=True, installed=(arguments.kind == "video" and ref == "latest"))
+            if arguments.kind == 'video':
+                from app.media_session import configured_app_id, verify_launch, STANDALONE_YOUTUBE_APP_ID
+                try:
+                    app_id = 'Brave' if arguments.open_in == 'brave' else STANDALONE_YOUTUBE_APP_ID
+                except Exception:
+                    app_id = None
+            result = _open(url, arguments.open_in, tool_name=self.name, video=True)
+            if result.success and arguments.kind == 'playlist':
+                title = next((t for ident, t in values if ident == identifier), None) or identifier
+                self.state.references.set_focus('youtube_playlist', identifier, title, {})
             if result.success and arguments.kind == "video":
+                self.state.references.clear('youtube_video')
                 self.state.playback_destination = arguments.open_in or "app"
-                self.state.playback_title = next((t for vid, t in values if vid == identifier), None)
+                self.state.playback_title = found_title or next((t for vid, t in values if vid == identifier), None)
+                self.state.references.set_focus('youtube_video', identifier, self.state.playback_title or identifier,
+                                                {'channel_id': channel_id, 'channel_name': channel_name,
+                                                 'destination': arguments.open_in or 'app'})
+                if found_title:
+                    result.data["title"] = found_title
                 # The installed app ignores video URLs, so its current ID is unknown.
                 self.state.playback_video_id = identifier if arguments.open_in == "brave" else None
-            if result.success and arguments.kind == "video" and ref == "latest":
-                from app.media_session import verify_playback
-                from app.media_session import configured_app_id
-                app_id = configured_app_id() if arguments.open_in != "brave" else "Brave"
-                title = values[0][1] if values else ""
-                verification = verify_playback(app_id, title)
-                result.data["playback_verification"] = verification.to_dict()
-                result.data["message"] = ("Playing (verified)" if verification.outcome == "verified"
-                                          else "Opened, playback not verified: " + verification.reason)
+            if result.success and arguments.kind == "video":
+                try:
+                    title = self.state.playback_title or ''
+                    metadata = self.service.api.metadata([identifier]).get(identifier) or {}
+                    if metadata.get('video_id') != identifier or not metadata.get('title'):
+                        raise ValueError('Video metadata unavailable')
+                    title = html.unescape(str(metadata['title']))
+                    channel_name = html.unescape(str(metadata.get('channel_name') or ''))
+                    channel_id = metadata.get('channel_id')
+                    self.state.playback_title = title
+                    self.state.references.set_focus('youtube_video', identifier, title,
+                        {'app_id': app_id, 'channel_id': channel_id, 'channel_name': channel_name,
+                         'duration': metadata.get('duration'), 'destination': arguments.open_in or 'app'})
+                    timeout = float(os.getenv('JARVIS_MEDIA_VERIFY_SECONDS', '8'))
+                    if not 0 <= timeout <= 30:
+                        timeout = 8
+                    verification = verify_launch(app_id, title, channel_name, None, timeout=timeout)
+                except Exception:
+                    verification = None
+                if verification and verification.outcome == 'verified':
+                    self.state.references.bind('youtube_video', identifier, title,
+                                               {'app_id': app_id, 'channel_id': channel_id, 'channel_name': channel_name,
+                                                'duration': metadata.get('duration'),
+                                                'destination': arguments.open_in or 'app'}, verified=True)
+                result.data['verification_checks'] = (verification.checks or {}) if verification else {}
+                if verification and verification.outcome == 'verified':
+                    result.data['message'] = f'Playback observed for matching title: {title}'
+                else:
+                    result.data['message'] = "Launched, but couldn't confirm playback" + (f': {verification.reason}' if verification else '')
             return result
         except (YouTubeError, ValueError) as error:
             return ToolExecutionResult(False, error=str(error))

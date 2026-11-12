@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.browser_observation import browser_summary_input
+from app.llm import READ_FILE_AMBIGUITY_INSTRUCTION
 from app import metrics
 from app import llm_attempt_cap as cap
 from app.complexity import TaskComplexityRouter
@@ -108,7 +109,7 @@ class OllamaProvider(LLMProvider):
             if system_instruction is not None and messages[0]["role"] == "system":
                 messages[0] = {"role": "system", "content": system_instruction}
         else:
-            messages = [{"role": "system", "content": system_instruction or self._SYSTEM_INSTRUCTION}]
+            messages = [{"role": "system", "content": system_instruction or (self._SYSTEM_INSTRUCTION + ' ' + READ_FILE_AMBIGUITY_INSTRUCTION)}]
             for item in conversation or []:
                 if item.role in {"user", "assistant"}:
                     messages.append({"role": item.role, "content": item.content})

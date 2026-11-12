@@ -25,6 +25,12 @@ class YouTubeError(RuntimeError):
         self.code = code
 
 
+class YouTubeResponseTooLarge(YouTubeError):
+    """A response exceeded the common bounded-read limit."""
+    def __init__(self):
+        super().__init__('invalid_response', 'YouTube API response exceeded the size limit')
+
+
 class _APIModel(BaseModel):
     model_config = ConfigDict(strict=True)
 
@@ -152,6 +158,10 @@ class YouTubeAPI:
             return YouTubeError("invalid_api_key", "YouTube rejected the API key")
         if reasons & {"quotaExceeded", "dailyLimitExceeded", "QUOTA_EXCEEDED"}:
             return YouTubeError("quota_exhausted", "YouTube API quota exhausted")
+        if 'commentsDisabled' in reasons:
+            return YouTubeError('comments_disabled', 'Comments are turned off for this video.')
+        if 'videoNotFound' in reasons:
+            return YouTubeError('inaccessible_video', 'The YouTube video was not found.')
         if status == 429 or reasons & {"rateLimitExceeded", "userRateLimitExceeded", "RATE_LIMIT_EXCEEDED"}:
             return YouTubeError("rate_limited", "YouTube API rate limit reached")
         if status == 403:
@@ -162,8 +172,8 @@ class YouTubeAPI:
             return YouTubeError("server_error", "YouTube API is temporarily unavailable")
         return YouTubeError("request_rejected", "YouTube API rejected the request")
 
-    def _get(self, client: httpx.Client, endpoint: str, params: dict, schema, budget: _RequestBudget):
-        for attempt in range(2):
+    def _get(self, client: httpx.Client, endpoint: str, params: dict, schema, budget: _RequestBudget, *, max_attempts: int = 2):
+        for attempt in range(max_attempts):
             remaining = budget.reserve()
             logging.getLogger("jarvis.youtube").info("YouTube API %s estimated quota units: %s", endpoint, 100 if endpoint == "search" else 1)
             try:
@@ -176,7 +186,7 @@ class YouTubeAPI:
                         budget.remaining()
                         raw.extend(chunk)
                         if len(raw) > MAX_RESPONSE_BYTES:
-                            raise YouTubeError("invalid_response", "YouTube API response exceeded the size limit")
+                            raise YouTubeResponseTooLarge()
                     budget.remaining()
                     if response.is_success:
                         try:
@@ -192,7 +202,7 @@ class YouTubeAPI:
                 failure = YouTubeError("timeout", "YouTube API request timed out")
             except httpx.HTTPError:
                 failure = YouTubeError("network_error", "Could not connect to the YouTube API")
-            if attempt or failure.code not in {"timeout", "network_error", "server_error"} or budget.remaining() <= 0.15:
+            if attempt + 1 >= max_attempts or failure.code not in {"timeout", "network_error", "server_error"} or budget.remaining() <= 0.15:
                 raise failure
             sleep(0.1)
 

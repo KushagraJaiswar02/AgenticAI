@@ -1,9 +1,13 @@
 """Session-local YouTube references; never stores credentials or API responses."""
 from dataclasses import dataclass, field
+from app.reference_store import ReferenceStore
 
 
 @dataclass
 class YouTubeState:
+    references: ReferenceStore = field(default_factory=ReferenceStore)
+    discovery_topic: str | None = None
+    discovery_items: list[dict] = field(default_factory=list)
     current_channel_id: str | None = None
     current_channel_title: str | None = None
     uploads_playlist_id: str | None = None
@@ -21,6 +25,8 @@ class YouTubeState:
     playback_title: str | None = None
     playback_video_id: str | None = None
     metadata_cache: dict = field(default_factory=dict)
+    last_read_action: str | None = None
+    last_read_arguments: dict = field(default_factory=dict)
 
     def touch(self):
         self.updated_at = self.turn
@@ -30,6 +36,7 @@ class YouTubeState:
 
     def set_channel(self, identifier, title, uploads):
         self.current_channel_id, self.current_channel_title, self.uploads_playlist_id = identifier, title, uploads
+        self.references.set_focus('youtube_channel', identifier, title, {'uploads': uploads})
         self.last_channel_candidates.clear()
         self.last_videos.clear()
         self.last_playlists.clear()

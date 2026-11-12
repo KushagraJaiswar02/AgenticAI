@@ -17,6 +17,7 @@ from app.provider_failures import classify_failure
 
 ROOT = Path(__file__).resolve().parents[1]
 metrics_path = ROOT / 'logs' / 'jarvis_metrics.jsonl'
+LARGE_REQUEST_TOKEN_THRESHOLD = 20000
 metrics_errors = 0
 _windows = {}
 task = contextvars.ContextVar('metrics_task', default=None)
@@ -79,6 +80,38 @@ def estimate(value):
     return (len(json.dumps(value, ensure_ascii=False, default=str)) + 3) // 4
 
 
+def message_token_estimates(messages):
+    """Estimate each serialized message without logging its contents."""
+    calls = {}
+    entries = []
+    for index, message in enumerate(messages):
+        data = message.model_dump(exclude_none=True) if hasattr(message, 'model_dump') else message
+        if isinstance(data, dict):
+            role = data.get('role', 'unknown')
+            name = data.get('tool_name') or data.get('name')
+            for call in data.get('tool_calls') or []:
+                if isinstance(call, dict):
+                    calls[call.get('id')] = (call.get('function') or {}).get('name')
+            name = name or calls.get(data.get('tool_call_id'))
+            for part in data.get('parts') or []:
+                if isinstance(part, dict):
+                    function = part.get('function_response') or part.get('function_call')
+                    if isinstance(function, dict):
+                        name = name or function.get('name')
+                    content = part.get('text')
+                    if isinstance(content, str):
+                        match = re.match(r'TOOL_(?:CALL|RESULT)\s+(\S+)', content)
+                        name = name or (match.group(1) if match else None)
+            content = data.get('content')
+            if isinstance(content, str):
+                match = re.match(r'TOOL_(?:CALL|RESULT)\s+(\S+)', content)
+                name = name or (match.group(1) if match else None)
+        else:
+            role, name = ('user', None) if isinstance(data, str) else ('unknown', None)
+        entries.append({'index': index, 'role': role, 'tool': name, 'estimated_tokens': estimate(data)})
+    return sorted(entries, key=lambda entry: entry['estimated_tokens'], reverse=True)
+
+
 def invoke(provider, model, payload, operation, *, max_retries=None, thinking_config=None, timeout=None):
     state = {"called": False, "result": None, "error": None}
     def run():
@@ -111,6 +144,8 @@ def _invoke(provider, model, payload, operation, *, max_retries=None, thinking_c
     ctx = task.get()
     messages = payload.get('messages', payload.get('contents', []))
     messages = messages if isinstance(messages, list) else [messages]
+    if os.getenv('DEBUG_MESSAGE_TOKENS', '').lower() in ('1', 'true', 'yes'):
+        print('JARVIS message token estimates: ' + json.dumps(message_token_estimates(messages)))
     parts = {'system_prompt': [], 'history': [], 'tool_schemas': payload.get('tools', []), 'user_input': [], 'tool_results': []}
     for index, message in enumerate(messages):
         role = message.get('role') if isinstance(message, dict) else getattr(message, 'role', None)
@@ -119,6 +154,11 @@ def _invoke(provider, model, payload, operation, *, max_retries=None, thinking_c
     if payload.get('system_instruction'):
         parts['system_prompt'].append(payload['system_instruction'])
     breakdown = {key: estimate(value) for key, value in parts.items()}
+    if sum(breakdown.values()) > LARGE_REQUEST_TOKEN_THRESHOLD:
+        write({'type': 'large_request_messages', 'ts': now(), 'call_id': call_id,
+               'task_id': ctx['id'] if ctx else None, 'provider': provider,
+               'estimated_tokens': sum(breakdown.values()),
+               'messages': message_token_estimates(messages)[:5]})
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
     duplicate = bool(ctx and digest in ctx['hashes'])
     if ctx:
@@ -229,7 +269,7 @@ def _invoke(provider, model, payload, operation, *, max_retries=None, thinking_c
                     print(f"JARVIS metrics: {purpose.get()} prompt {record['prompt_tokens']} tokens exceeds {budget}; breakdown={breakdown}")
             except Exception:
                 pass
-            if os.getenv('DEBUG_LOG_FULL_PROMPTS', '').lower() in ('1', 'true', 'yes'):
+            if purpose.get() != 'youtube_perception_summary' and os.getenv('DEBUG_LOG_FULL_PROMPTS', '').lower() in ('1', 'true', 'yes'):
                 write(dict(ts=now(), call_id=call_id, prompt=redact(json.dumps(payload, default=str)), response=redact(str(result))), debug=True)
 
 

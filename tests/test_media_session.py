@@ -19,6 +19,12 @@ def test_advancing_and_cached():
     assert len(result.snapshots) == 2
 
 
+def test_html_encoded_title_matches_decoded_media_session():
+    current = snap(title='Arijit Singh & Harshdeep Kaur')
+    assert evaluate_playback(APP, 'Arijit Singh &amp; Harshdeep Kaur', [current], [current]).outcome == 'verified'
+    assert evaluate_playback(APP, 'Arijit Singh &amp; Harshdeep Kaur', [current], [snap(title='Other')]).outcome == 'title_mismatch'
+
+
 def test_stalled_when_advancement_known_reliable():
     assert evaluate_playback(APP, "a video", [snap()], [snap()], expect_advancement=True).outcome == "position_stalled"
 
@@ -107,14 +113,18 @@ def test_latest_flow_reports_unverified(monkeypatch):
     from types import SimpleNamespace
     from app.youtube.tools import PlayTool
     from app.tools import ToolExecutionResult
-    from app.media_session import Verification
+    from app.media_session import LaunchVerification
+    from app.reference_store import ReferenceStore
     from unittest.mock import Mock
     import app.youtube.tools as tools
     import app.media_session as media
-    state = SimpleNamespace(last_videos=[("jfKfPfyJRdk", "title")], last_playlists=[], current=lambda: True, touch=lambda: None)
+    state = SimpleNamespace(last_videos=[("jfKfPfyJRdk", "title")], last_playlists=[], current=lambda: True, touch=lambda: None, references=ReferenceStore())
     opened = Mock(return_value=ToolExecutionResult(True, {"message": "opened"}))
     monkeypatch.setattr(tools, "_open", opened)
-    monkeypatch.setattr(media, "verify_playback", lambda *a: Verification("unavailable", "identity unverified"))
-    result = PlayTool(Mock(), state).call({"kind": "video", "ref": "latest"})
-    assert result.success and result.data["message"] == "Opened, playback not verified: identity unverified"
-    assert opened.call_args.kwargs["installed"] is True
+    monkeypatch.setattr(media, "capture_sessions", lambda: [])
+    monkeypatch.setattr(media, "verify_launch", lambda *a, **kw: LaunchVerification("unavailable", "identity unverified"))
+    service = Mock()
+    service.api.metadata.return_value = {'jfKfPfyJRdk': {'video_id': 'jfKfPfyJRdk', 'title': 'title', 'channel_name': 'channel', 'channel_id': 'UC1', 'duration': 'PT1M'}}
+    result = PlayTool(service, state).call({"kind": "video", "ref": "latest"})
+    assert result.success and result.data["message"] == "Launched, but couldn't confirm playback: identity unverified"
+    assert opened.call_args.kwargs.get("installed", False) is False

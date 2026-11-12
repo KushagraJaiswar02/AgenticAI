@@ -59,7 +59,7 @@ def test_details_continues_without_control():
 def test_ambiguous_cancel_and_new_request():
     orch, pause, _, provider, state = setup()
     assert orch.process("pause") == "Which session?"
-    assert "Which option" in orch.process("something")
+    assert "Which option" in orch.process("the third one")
     assert state.pending_clarification and pause.calls == ["auto"]
     assert "Cancelled" in orch.process("never mind")
     assert state.pending_clarification is None
@@ -76,6 +76,19 @@ def test_expiry_and_separate_sessions():
     state.pending_clarification.created_at -= 1000
     assert a.process("hello") == "new answer"
     assert state.pending_clarification is None
+
+
+def test_unrelated_request_after_choice_falls_through():
+    orch, pause, _, provider, state = setup()
+    assert orch.process('pause') == 'Which session?'
+    assert orch.process('tell me a joke') == 'new answer'
+    assert state.pending_clarification is None and pause.calls == ['auto']
+
+
+def test_like_action_is_not_routed_to_like_count():
+    orch, _, details, provider, _ = setup()
+    assert "can't do that yet" in orch.process('like it')
+    assert not details.calls and not provider.calls
 
 
 def test_ambiguous_match_is_not_guessed():
@@ -121,7 +134,7 @@ def test_new_ambiguity_preserves_original():
     orch, _, _, _, state = setup()
     orch.process("pause")
     original = state.pending_clarification.original_request
-    assert "Which option" in orch.process("unknown")
+    assert "Which option" in orch.process("the third one")
     assert state.pending_clarification.original_request == original
 
 

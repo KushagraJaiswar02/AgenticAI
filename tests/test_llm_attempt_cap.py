@@ -1,3 +1,4 @@
+import pytest
 from app import llm_attempt_cap as cap
 from app import metrics
 from app.llm import LLMResponse, ToolCall
@@ -67,6 +68,7 @@ def test_sdk_retry_attempts_obey_cap(monkeypatch):
     assert len(attempts) == 2
 
 
+@pytest.mark.injected_metrics_failure
 def test_cap_enforced_even_if_metrics_writer_fails(monkeypatch):
     monkeypatch.setenv('JARVIS_MAX_LLM_ATTEMPTS_PER_TASK', '1')
     def bad_write(*args, **kwargs):

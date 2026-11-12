@@ -11,6 +11,7 @@ from google import genai
 from google.genai import types
 
 from app.browser_observation import browser_summary_input
+from app.llm import READ_FILE_AMBIGUITY_INSTRUCTION
 from app import metrics
 from app import llm_attempt_cap as cap
 from app.config import Settings
@@ -80,6 +81,9 @@ class GeminiProvider(LLMProvider):
         if system_instruction is not None:
             config = config or types.GenerateContentConfig()
             config.system_instruction = system_instruction
+        elif tools:
+            config = config or types.GenerateContentConfig()
+            config.system_instruction = READ_FILE_AMBIGUITY_INSTRUCTION
         if observation_only:
             # Gemini can emit another native call from prior function turns even without declarations.
             # Use a text-only request while keeping the model and provider that own this turn.

@@ -276,8 +276,21 @@ class ToolRegistry:
                     navigation_audit["http_status"] = status
                 elif result.data.get("status") == "timeout":
                     navigation_audit["reason"] = "navigation_timeout"
+            if name == 'youtube_play' and result.data and isinstance(result.data.get('verification_checks'), dict):
+                checks = result.data['verification_checks']
+                navigation_audit['playback_checks'] = {key: bool(checks.get(key)) for key in ('title', 'channel', 'playing')}
             if result.success and replay_key is not None:
                 completed_actions.add(replay_key)
+            # Side-effect-free registration is scoped to the active conversation.
+            # Never allow an index or adapter failure to change the tool outcome.
+            try:
+                from app.entity_registration import active_conversation, register_outcome
+                state = active_conversation.get()
+                if state is not None:
+                    register_outcome(state, name, arguments, result, execution_state, action_id,
+                                     state.entities._now(), tool)
+            except Exception as exc:
+                self._logger.warning("entity registration failed tool=%s error_type=%s", name, type(exc).__name__)
             return result
         except (ToolExecutionError, ResearchLimitReached):
             raise

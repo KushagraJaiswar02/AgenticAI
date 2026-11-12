@@ -2,12 +2,24 @@
 from __future__ import annotations
 
 import asyncio
+import html
+import json
+import logging
 import math
+import re
 import sys
 import time
 import unicodedata
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+
+# Observed SMTC identity for Chrome's canonical youtube.com/watch app window.
+# This is an exact allowlist entry, not a prefix or arbitrary Chrome identity.
+STANDALONE_YOUTUBE_APP_ID = 'Chrome.www.youtube.com_/watch'
+
+
+def eligible_youtube_app_ids(installed_app_id):
+    return {installed_app_id, STANDALONE_YOUTUBE_APP_ID, 'Brave'}
 
 
 @dataclass(frozen=True)
@@ -24,6 +36,9 @@ class Snapshot:
     pause_enabled: bool = False
     play_enabled: bool = False
     seek_enabled: bool = False
+    # SMTC currently exposes a source app ID, not a documented per-session ID.
+    # A platform adapter may populate this only with an independently stable ID.
+    session_id: str | None = None
 
     @property
     def status(self):
@@ -42,10 +57,86 @@ class Verification:
 
 
 def normalize_title(title):
-    value = unicodedata.normalize("NFC", (title or "").strip()).casefold()
-    if value.endswith(" - youtube"):
-        value = value[:-10].strip()
-    return value
+    value = " ".join(unicodedata.normalize("NFKC", html.unescape(title or "")).casefold().split())
+    return re.sub(r"\s*[-–—|]\s*youtube(?:\s+music)?\s*$", "", value).strip()
+
+
+def normalize_channel(channel):
+    value = normalize_title(channel)
+    return re.sub(r"\s*[-–—]\s*topic\s*$", "", value).strip()
+
+
+@dataclass(frozen=True)
+class LaunchVerification:
+    outcome: str
+    reason: str
+    session_id: str | None = None
+    write_ok: bool = False
+    checks: dict | None = None
+
+
+def _log_verifier_sessions(stage, sessions, app_ids, expected_title):
+    try:
+        rows = []
+        for item in sessions:
+            reasons = []
+            if item.app_id not in app_ids:
+                reasons.append('app_identity_mismatch')
+            if normalize_title(item.title) != normalize_title(expected_title):
+                reasons.append('title_mismatch')
+            if item.playback_status != 4:
+                reasons.append('not_playing')
+            rows.append({'app_id': item.app_id, 'title': item.title, 'artist': item.artist,
+                         'playback_state': item.status, 'rejections': reasons})
+        logging.getLogger('jarvis.youtube').info('playback_verifier stage=%s sessions=%s', stage,
+                                                json.dumps(rows, ensure_ascii=True))
+    except Exception:
+        logging.getLogger('jarvis.youtube').warning('playback_verifier diagnostics unavailable')
+
+
+def evaluate_launch(app_id, title, channel, before, after):
+    """Confirm that an eligible session is playing the selected title; not a write check."""
+    del before
+    checks = {'title': False, 'channel': False, 'playing': False}
+    if not app_id or not normalize_title(title):
+        return LaunchVerification('unavailable', 'App identity or video title unavailable', checks=checks)
+    eligible = eligible_youtube_app_ids(app_id)
+    try:
+        eligible.add(configured_app_id())
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    current = [s for s in after if s.app_id in eligible]
+    expected_title, expected_channel = normalize_title(title), normalize_channel(channel)
+    matches = [s for s in current if normalize_title(s.title) == expected_title and s.playback_status == 4]
+    if not matches:
+        return LaunchVerification('pending', 'No matching session is playing', checks=checks)
+    checks.update(title=True, playing=True,
+                  channel=bool(expected_channel and any(normalize_channel(s.artist) == expected_channel for s in matches)))
+    return LaunchVerification('verified', 'A matching title is playing; video identity is not verified', checks=checks)
+
+
+def capture_sessions():
+    return asyncio.run(_capture())
+
+
+def verify_launch(app_id, title, channel, before, *, capture=None, timeout=8.0, interval=0.5, clock=time.monotonic, sleep=time.sleep):
+    capture = capture or capture_sessions
+    deadline = clock() + max(0, timeout)
+    while True:
+        try:
+            sessions = capture()
+            eligible = eligible_youtube_app_ids(app_id)
+            try:
+                eligible.add(configured_app_id())
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            _log_verifier_sessions('launch', sessions, eligible, title)
+            result = evaluate_launch(app_id, title, channel, before, sessions)
+        except Exception:
+            return LaunchVerification('unavailable', 'Media session unavailable', checks={})
+        if result.outcome != 'pending' or clock() >= deadline:
+            return result
+        sleep(min(interval, max(0, deadline - clock())))
 
 
 def evaluate_playback(app_id, expected_title, first, second, *, expect_advancement=False):
@@ -149,8 +240,10 @@ def verify_playback(app_id, expected_title, *, capture=None, delay=2.0, sleep=ti
     first = []
     try:
         first = capture()
+        _log_verifier_sessions('playback_first', first, {app_id}, expected_title)
         sleep(delay)
         second = capture()
+        _log_verifier_sessions('playback_second', second, {app_id}, expected_title)
         return evaluate_playback(app_id, expected_title, first, second, expect_advancement=expect_advancement)
     except Exception:
         return Verification("unavailable", "Media session unavailable", snapshots=tuple(s for s in first if s.app_id == app_id))

@@ -33,6 +33,9 @@ from app.browser_tools import create_browser_tools
 from app.youtube_tools import create_youtube_tools
 from app.session import ConversationState
 from app.youtube.service import YouTubeService
+from app.youtube.rating_tools import LikeTool, DislikeTool, ClearRatingTool
+from app.youtube.discover import DiscoverTool
+from app.youtube.perception import PerceptionTool
 from app.youtube.tools import OpenChannelTool, LatestTool, PlaylistsTool, PlayTool
 from app.youtube.media_tools import create_media_tools
 
@@ -82,10 +85,15 @@ def main() -> int:
             *create_filesystem_tools(boundary, filesystem_context),
             *create_browser_tools(browser_context),
             *youtube_tools,
+            DiscoverTool(youtube_service.api),
+            PerceptionTool(state.youtube, youtube_service.api),
             OpenChannelTool(youtube_service, state.youtube),
             LatestTool(youtube_service, state.youtube),
             PlaylistsTool(youtube_service, state.youtube),
             PlayTool(youtube_service, state.youtube),
+            LikeTool(state.youtube, youtube_service.api),
+            DislikeTool(state.youtube, youtube_service.api),
+            ClearRatingTool(state.youtube, youtube_service.api),
             *create_media_tools(state.youtube, youtube_service.api),
         ]
     )
@@ -98,6 +106,7 @@ def main() -> int:
     try:
         return _run_cli_loop(orchestrator, logger)
     finally:
+        state.close()
         browser_context.close()
 
 

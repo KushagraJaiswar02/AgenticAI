@@ -3,6 +3,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .env
+client_secret*.json
+youtube-oauth*.json
+*.egg-info/
 jarvis.db
 *.db
 .coverage

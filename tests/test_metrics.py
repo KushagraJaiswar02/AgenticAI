@@ -9,6 +9,29 @@ import pytest
 from app import metrics
 
 
+def test_message_token_estimates_sort_and_identify_tool_results():
+    messages = [
+        {'role': 'assistant', 'tool_calls': [{'id': 'abc', 'function': {'name': 'read_file'}}]},
+        {'role': 'tool', 'tool_call_id': 'abc', 'content': 'x' * 400},
+        {'role': 'user', 'content': 'hello'},
+    ]
+    entries = metrics.message_token_estimates(messages)
+    assert entries[0]['role'] == 'tool'
+    assert entries[0]['tool'] == 'read_file'
+    assert entries[0]['estimated_tokens'] > entries[-1]['estimated_tokens']
+
+
+def test_large_request_automatically_logs_top_five_without_content(monkeypatch):
+    records = []
+    monkeypatch.setattr(metrics, 'write', lambda record, **kwargs: records.append(record))
+    monkeypatch.delenv('DEBUG_MESSAGE_TOKENS', raising=False)
+    messages = [{'role': 'user', 'content': 'private-marker' * 6000}]
+    metrics.invoke('test', 'model', {'messages': messages}, lambda: SimpleNamespace(usage=None, choices=[]))
+    entry = next(record for record in records if record.get('type') == 'large_request_messages')
+    assert entry['estimated_tokens'] > 20000 and len(entry['messages']) == 1
+    assert 'private-marker' not in str(entry)
+
+
 def read(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
@@ -80,6 +103,7 @@ def test_sdk_retries_are_observed(log):
     assert len([x for x in records if x['type'] == 'quota_event']) == 2
 
 
+@pytest.mark.injected_metrics_failure
 def test_metrics_preparation_failure_does_not_repeat_call(log):
     class Bad:
         def __str__(self): raise ValueError('cannot serialize')
@@ -89,6 +113,7 @@ def test_metrics_preparation_failure_does_not_repeat_call(log):
     assert metrics.attempt.get() is None
 
 
+@pytest.mark.injected_metrics_failure
 def test_write_failure_does_not_break_tool_or_model(tmp_path, monkeypatch):
     from app.tools import ToolRegistry, CalculatorTool
     monkeypatch.setenv('JARVIS_METRICS_PATH', str(tmp_path))
@@ -106,6 +131,7 @@ def test_gemini_thoughts(log):
     assert item['thinking_config']['budget'] == 100
 
 
+@pytest.mark.injected_metrics_failure
 def test_full_disk_failure_keeps_normal_results(log, monkeypatch):
     from pathlib import Path
     from app.tools import ToolRegistry, CalculatorTool
@@ -136,6 +162,7 @@ def test_pacing_and_quota_event(log):
     assert event['run_label'] == 'test'
 
 
+@pytest.mark.injected_metrics_failure
 def test_raising_logger_preserves_tool_and_task_result(log, monkeypatch):
     from app.tools import ToolRegistry, CalculatorTool
     from app.orchestrator import Orchestrator

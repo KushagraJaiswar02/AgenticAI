@@ -56,6 +56,70 @@ def test_play_references():
         assert opening.call_count == 2
 
 
+def test_named_song_searches_then_opens_verified_result():
+    from app.tools import ToolExecutionResult
+    state, service = setup()
+    service.api.search.return_value = {'videos': [{'video_id': VID, 'title': 'Mahabharat opening song'}]}
+    with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened'})) as opening:
+        result = PlayTool(service, state).call({'kind': 'video', 'ref': 'old mahabharat opening song'})
+    service.api.search.assert_called_once_with('old mahabharat opening song', limit=5)
+    assert result.success and result.data['title'] == 'Mahabharat opening song'
+    assert opening.call_args.args[0] == video_url(VID)
+
+
+@pytest.mark.parametrize('outcome,should_bind', [('verified', True), ('unavailable', False)])
+def test_open_binds_only_after_verified_playback(outcome, should_bind):
+    from app.tools import ToolExecutionResult
+    from app.media_session import LaunchVerification
+    state, service = setup()
+    service.api.search.return_value = {'videos': [{'video_id': VID, 'title': 'Song', 'channel_name': 'Channel', 'channel_id': 'UC1'}]}
+    service.api.metadata.return_value = {VID: {'video_id': VID, 'title': 'Song', 'channel_name': 'Channel', 'channel_id': 'UC1', 'duration': 'PT1M'}}
+    with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened'})), \
+         patch('app.media_session.capture_sessions', return_value=[]), \
+         patch('app.media_session.verify_launch', return_value=LaunchVerification(outcome, 'test', 'one', outcome == 'verified', {})), \
+         patch('app.media_session.configured_app_id', return_value='app-id'):
+        result = PlayTool(service, state).call({'kind': 'video', 'ref': 'song title'})
+    assert bool(state.references.slots.get('youtube_video')) is should_bind
+    assert ('Playback observed' in result.data['message']) is should_bind
+    if not should_bind:
+        assert "couldn't confirm" in result.data['message']
+
+
+def test_named_song_no_results_never_opens():
+    state, service = setup()
+    service.api.search.return_value = {'videos': []}
+    with patch('app.youtube.tools._open') as opening:
+        result = PlayTool(service, state).call({'kind': 'video', 'ref': 'no such song'})
+    assert not result.success and 'No YouTube videos found' in result.error
+    opening.assert_not_called()
+
+
+def test_named_song_invalid_search_result_never_opens():
+    state, service = setup()
+    service.api.search.return_value = {'videos': [{'video_id': 'invalid', 'title': 'bad'}]}
+    with patch('app.youtube.tools._open') as opening:
+        result = PlayTool(service, state).call({'kind': 'video', 'ref': 'a song'})
+    assert not result.success and 'invalid video ID' in result.error
+    opening.assert_not_called()
+
+
+def test_original_song_request_plays_search_result_without_second_model_call():
+    from app.fake_provider import FakeLLMProvider
+    from app.llm import LLMResponse, ToolCall
+    from app.orchestrator import Orchestrator
+    from app.session import ConversationState
+    from app.tools import ToolExecutionResult, ToolRegistry
+    state = ConversationState()
+    service = Mock()
+    service.api.search.return_value = {'videos': [{'video_id': VID, 'title': 'Mahabharat title song'}]}
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_play', {'kind': 'video', 'ref': 'old mahabharat opening song'}))])
+    agent = Orchestrator(provider, ToolRegistry([PlayTool(service, state.youtube)]), state=state)
+    with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened in YouTube app window'})) as opening:
+        answer = agent.process('can you play old mahabharat opening song for me?')
+    assert 'Mahabharat title song' in answer and len(provider.calls) == 1
+    assert opening.call_args.args[0] == video_url(VID)
+
+
 @pytest.mark.parametrize('value', ['--flag', 'javascript:foo', 'file:///x', 'abc def', 'https://evil.com/'])
 def test_invalid_ids(value):
     with pytest.raises(ValueError):
@@ -304,7 +368,7 @@ def test_candidate_followup_context_and_completed_result_on_provider_failure():
     from app.llm import LLMResponse, ToolCall
     from app.orchestrator import Orchestrator
     from app.session import ConversationState
-    from app.tools import ToolRegistry
+    from app.tools import ToolRegistry, ToolExecutionResult
     state = ConversationState()
     service = Mock()
     service.resolve.return_value = {'candidates': [
@@ -314,9 +378,11 @@ def test_candidate_followup_context_and_completed_result_on_provider_failure():
     agent = Orchestrator(provider, ToolRegistry([OpenChannelTool(service, state.youtube)]), state=state)
     output = agent.process('open channel name')
     assert 'First' in output and '@first' in output and '42' in output and 'Second' in output
-    provider._responses.append(LLMResponse(text='Please choose'))
-    agent.process('1st one')
-    assert any('candidate_ref' in item.content for item in provider.calls[-1].conversation)
+    service.resolve.return_value = {'channel_id': CID, 'title': 'First', 'uploads': PID}
+    with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened'})):
+        assert 'Opened' in agent.process('1st one')
+    assert service.resolve.call_args.args == (CID,)
+    assert len(provider.calls) == 1
 
 
 def test_validation_logging_fields_without_values(caplog):
