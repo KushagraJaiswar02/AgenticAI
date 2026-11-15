@@ -54,7 +54,7 @@ def test_cli_names_blocked_list_and_reason(tmp_path, monkeypatch, capsys):
     messages = iter([f"list {tmp_path}", "exit"])
     monkeypatch.setattr("app.main.read_input", lambda: next(messages))
     assert _run_cli_loop(orchestrator, orchestrator._logger) == 0
-    assert "I blocked list_directory because the requested path is outside JARVIS's allowed filesystem area." in capsys.readouterr().out
+    assert "That path is outside the area I'm allowed to use." in capsys.readouterr().out
 
 
 def test_write_asks_for_filename_when_provider_invents_one(tmp_path):

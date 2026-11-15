@@ -262,8 +262,10 @@ def test_explicit_project_location_updates_shared_base_path(tmp_path: Path):
 
 
 def test_base_path_update_cannot_escape_workspace(tmp_path: Path):
+    from app.filesystem_security import FilesystemBoundaryError
+
     boundary, context = make_context(tmp_path)
-    with pytest.raises(ValueError):
+    with pytest.raises(FilesystemBoundaryError):
         context.set_current_directory(tmp_path.parent)
 
 

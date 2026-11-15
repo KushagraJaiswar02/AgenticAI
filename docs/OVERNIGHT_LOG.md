@@ -18,3 +18,12 @@ Discovery numbers its results, binds a typed collection in the reference store, 
 - Files: app/orchestrator.py, app/youtube/discover.py, app/youtube/tools.py, app/youtube_api.py, tests/test_youtube_conversation.py, tests/test_overnight_relevance.py.
 - Tests: fake relevance match and no-match with explicit approval, search query and labels, empty response and all-filtered response. The song test now expects isolated relevance and remainder calls, with no second tool-enabled call.
 - Suite: 896 passed, 74 skipped. Unit-tested, not run live (real-provider relevance, real YouTube results and playback).
+
+## Task 5
+
+- Status: done. Confirmed missing list default, overwriting model directory args with the user-message tail, and a second workspace-only check after allowed-roots validation. List defaults to cwd; change validates the resolved directory before moving and sends invalid paths back to the model for a bounded retry. Duplicate changes report the first result. Both tools enforce the allowlist and give a plain outside-area reply.
+- Reads and writes reject protected names before normal confirmation or file access, including canonical targets. The app sends audit records to logging rather than a fixed file; audit-like filenames and the repository metrics/debug log names are covered. An externally redirected audit stream under an arbitrary benign filename cannot be identified by filename alone.
+- The byte count already came from the tool result and used the on-disk size after the write. Added a multiline reply assertion without altering the Windows newline behavior.
+- Files: app/filesystem_security.py, app/filesystem_context.py, app/path_resolver.py, app/filesystem_tools.py, app/session.py, app/orchestrator.py and filesystem/orchestrator regression tests.
+- Tests: cwd default, shared roots and plain refusals, compound directory retry then read, duplicate navigation summary, protected names and multiline size.
+- Suite: 907 passed, 74 skipped. Unit-tested, not run live (CLI and real-provider retry).

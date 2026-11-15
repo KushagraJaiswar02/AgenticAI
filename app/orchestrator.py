@@ -42,7 +42,8 @@ from app.research_budget import ResearchBudget, ResearchLimitReached, ResearchLi
 from app.session import ConversationState, PendingConfirmation, PendingClarification, resolve_clarification
 from app.tool_result_compaction import compact_tool_result
 from app.filesystem_context import AmbiguousFilesystemReferenceError, MissingFilesystemReferenceError
-from app.filesystem_security import FilesystemBoundaryError
+from app.filesystem_security import FilesystemBoundaryError, ProtectedFileError
+from app.path_resolver import DirectoryTargetError
 from app.youtube_api import youtube_request_budget, YouTubeError
 from app.youtube.perception import summarizer as perception_summarizer
 from app.youtube.perception_summary import summarize as summarize_perception
@@ -139,7 +140,12 @@ class Orchestrator:
             outcome = "failed"
             action = getattr(exc, "tool_name", "the requested action")
             reason = str(exc).rstrip(".") or "the action was denied"
-            answer = f"I blocked {action} because {reason[0].lower() + reason[1:]}."
+            if isinstance(exc, ProtectedFileError):
+                answer = str(exc)
+            elif isinstance(exc, FilesystemBoundaryError):
+                answer = "That path is outside the area I'm allowed to use." if reason.startswith("The requested path is outside") else reason + "."
+            else:
+                answer = f"I blocked {action} because {reason[0].lower() + reason[1:]}."
             self._logger.info("%s", answer)
             return answer
         except BaseException as exc:
@@ -1397,11 +1403,21 @@ class Orchestrator:
                     )
                 except DuplicateToolActionError as exc:
                     self._state.record_tool_result(tool_call.name, {"success": False, "error": str(exc)}, events=events, call_id=original.call_id)
+                    if tool_call.name == "change_directory":
+                        for name, data in reversed(raw_results):
+                            if name == tool_call.name and (summary := self._mutation_summary(name, data)):
+                                return summary
                     if recovery_urls:
                         return f"{navigation_failure} The alternative had already been opened."
                     if not observations or tool_call.name != "open_url":
                         return str(exc) + "."
                     duplicate_navigation = True
+                except DirectoryTargetError as exc:
+                    if validation_retries >= 2:
+                        return str(exc)
+                    validation_retries += 1
+                    payload = {"success": False, "tool_name": tool_call.name, "error": str(exc), "result": None}
+                    self._state.record_tool_result(tool_call.name, payload, events=events, call_id=original.call_id)
                 except (ToolArgumentError, ValidationError) as exc:
                     if not self._is_schema_validation_error(exc):
                         raise

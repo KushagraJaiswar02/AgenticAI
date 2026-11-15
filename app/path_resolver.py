@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from glob import escape
 
 from app.filesystem_context import FilesystemContext
 from app.filesystem_context import AmbiguousFilesystemReferenceError, MissingFilesystemReferenceError
+from app.tools import ToolArgumentError
+
+
+class DirectoryTargetError(ToolArgumentError):
+    """The proposed target does not name a valid directory."""
 
 
 class PathResolver:
@@ -51,14 +57,16 @@ class PathResolver:
 
     def resolve_directory_reference(self, value: str | Path) -> Path:
         """Resolve an explicit directory reference without guessing among matches."""
-        candidate = self.resolve(value)
-        if candidate.exists() and candidate.is_dir():
+        candidate = self.context.boundary.resolve(self.resolve(value))
+        if candidate.is_dir():
             return candidate
-        name = Path(str(value).strip()).name
-        matches = sorted(path for path in self.context.workspace_root.rglob(name) if path.is_dir())
+        raw = Path(str(value).strip())
+        if candidate.exists() or raw.is_absolute() or len(raw.parts) != 1 or not raw.name:
+            raise DirectoryTargetError("That path is not an existing directory. Provide an existing directory path.")
+        matches = sorted(path for path in self.context.workspace_root.rglob(escape(raw.name)) if path.is_dir())
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
             listed = ", ".join(str(path) for path in matches[:5])
             raise AmbiguousFilesystemReferenceError(f"Which directory do you mean: {listed}?")
-        raise MissingFilesystemReferenceError(f"Directory '{value}' was not found inside the workspace")
+        raise DirectoryTargetError("That path is not an existing directory. Provide an existing directory path.")

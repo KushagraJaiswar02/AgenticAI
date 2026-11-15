@@ -234,13 +234,17 @@ class ConversationState:
             elif arguments.get("path") == arguments.get("content"):
                 arguments["path"] = "it"
         elif tool_call.name in {"read_file", "delete_file", "list_directory"}:
-            target = self._target_after(tokens, {"to", "in", "from"})
+            target_tokens = tokens[lowered.index("read") + 1:] if tool_call.name == "read_file" and "read" in lowered else tokens
+            target = self._target_after(target_tokens, {"to", "in", "from"})
             path = arguments.get("path")
             pronoun = any(token in {"it", "this", "that"} for token in lowered)
             if tool_call.name == "list_directory" and any(
                 f"{word} {noun}" in " ".join(lowered) for word in ("this", "that") for noun in ("folder", "directory")
             ):
                 arguments["path"] = "this folder"
+            elif tool_call.name == "list_directory" and "this project" in " ".join(lowered):
+                if path in {"it", "this", "that", "this project"}:
+                    arguments.pop("path")
             elif pronoun:
                 arguments["path"] = "it"
             elif not path and target:
@@ -255,7 +259,7 @@ class ConversationState:
                 arguments["root"] = str(self.filesystem_context.search_root())
         elif tool_call.name == "change_directory":
             target = self._target_after(tokens, {"to", "inside", "in", "into"})
-            if target:
+            if target and not (arguments.get("location") or arguments.get("path")):
                 arguments["location"] = target.removesuffix(" folder").removesuffix(" directory")
         elif tool_call.name in {"rename_file", "move_file"}:
             destination = self._target_after(tokens, {"to", "into"})

@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.filesystem_security import FilesystemBoundary, FilesystemBoundaryError
+from app.filesystem_security import FilesystemBoundary, FilesystemBoundaryError, require_unprotected_file
 from app.filesystem_context import FilesystemContext
 from app.path_resolver import PathResolver
 from app.tools import Tool, ToolArgumentError, ToolExecutionError, ToolExecutionResult
@@ -45,6 +45,10 @@ def _walk_files(root: Path, boundary: FilesystemBoundary):
 
 class PathInput(BaseModel):
     path: str = Field(description="Absolute or workspace-relative path to the target. Use the parameter name 'path' exactly.")
+
+
+class ListDirectoryInput(PathInput):
+    path: str = Field(default="current directory", description="Directory to list.")
 
 
 class CreateFileInput(BaseModel):
@@ -106,7 +110,12 @@ class FilesystemTool(Tool):
         self.resolver = PathResolver(self.context)
 
     def _path(self, value: str, *, exists: bool = False) -> Path:
-        return self.boundary.resolve(self.resolver.resolve(value), must_exist=exists)
+        target = self.resolver.resolve(value)
+        resolved = self.boundary.resolve(target, must_exist=exists)
+        if self.name in {"read_file", "write_file"}:
+            require_unprotected_file(target)
+            require_unprotected_file(resolved)
+        return resolved
 
     def replay_arguments(self, arguments: BaseModel) -> dict[str, Any]:
         action = super().replay_arguments(arguments)
@@ -165,11 +174,11 @@ class ChangeDirectoryTool(FilesystemTool):
 class ListDirectoryTool(FilesystemTool):
     name = "list_directory"
     description = "List entries in an existing directory. Provide the directory path in the 'path' field."
-    input_model = PathInput
+    input_model = ListDirectoryInput
     risk_level = RiskLevel.SAFE
 
     def execute(self, arguments: PathInput | dict[str, Any]) -> ToolExecutionResult:
-        path = self._path(arguments.path if isinstance(arguments, PathInput) else arguments["path"], exists=True)
+        path = self._path(arguments.path if isinstance(arguments, PathInput) else arguments.get("path", "current directory"), exists=True)
         if not path.is_dir():
             raise ToolArgumentError("Path is not a directory")
         self.context.remember_directory(path)
@@ -210,7 +219,7 @@ class ReadFileTool(FilesystemTool):
         if raw and not Path(raw).expanduser().is_absolute():
             cwd_candidate = self._path(raw)
             if not cwd_candidate.exists():
-                project_candidate = self.boundary.resolve(self.context.project_root / raw)
+                project_candidate = self._path(str(self.context.project_root / raw))
                 if project_candidate.exists():
                     normalized['path'] = str(project_candidate)
         return super().normalize_arguments(normalized)
@@ -254,7 +263,7 @@ class ReadFileTool(FilesystemTool):
                 if len(matches) > 8:
                     result['more'] = f'[{len(matches) - 8} more not shown]'
                 return ToolExecutionResult(True, result)
-            path = self.boundary.resolve(matches[0], must_exist=True)
+            path = self._path(str(matches[0]), exists=True)
             if run_dependency is not None:
                 return run_dependency('read_file', {'path': str(path)})
         if not path.is_file() or path.stat().st_size > 1_000_000:

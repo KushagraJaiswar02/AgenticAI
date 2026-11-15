@@ -53,7 +53,7 @@ def test_boundary_error_does_not_trigger_validation_retry(tmp_path: Path):
         [LLMResponse(tool_call=ToolCall("read_file", {"path": r"C:\outside.txt"}))],
     )
 
-    assert "I blocked read_file because" in orchestrator.process("read the outside file")
+    assert orchestrator.process("read the outside file") == "That path is outside the area I'm allowed to use."
 
     assert len(provider.calls) == 1
 

@@ -22,6 +22,7 @@ class FilesystemContext:
     workspace_root: Path
     project_root: Path
     current_directory: Path
+    boundary: FilesystemBoundary
     recent_files: list[Path] = field(default_factory=list)
     recent_directories: list[Path] = field(default_factory=list)
     last_created_file: Path | None = None
@@ -40,7 +41,7 @@ class FilesystemContext:
         project_path = boundary.resolve(project_root or workspace_path, must_exist=True)
         if not workspace_path.is_dir() or not project_path.is_dir():
             raise ApplicationError("JARVIS workspace must be an existing directory")
-        return cls(workspace_path, project_path, workspace_path, recent_directories=[workspace_path])
+        return cls(workspace_path, project_path, workspace_path, boundary, recent_directories=[workspace_path])
 
     @property
     def current_workspace(self) -> Path:
@@ -159,9 +160,7 @@ class FilesystemContext:
 
     def set_current_directory(self, path: str | Path) -> Path:
         """Move the conversational base without changing the security boundary."""
-        resolved = Path(path).expanduser().resolve()
-        if resolved != self.workspace_root and self.workspace_root not in resolved.parents:
-            raise ValueError("Current directory must remain inside the workspace boundary")
+        resolved = self.boundary.resolve(path, must_exist=True)
         if not resolved.is_dir():
             raise ValueError("Current directory must exist and be a directory")
         self.current_directory = resolved
