@@ -21,6 +21,7 @@ MIN_VIDEO_SECONDS = 240
 MIN_CHANNEL_SUBSCRIBERS = 1000
 CACHE_SECONDS = 1800
 label_results = ContextVar('youtube_discover_labeler', default=None)
+label_play_results = ContextVar('youtube_play_labeler', default=None)
 log = logging.getLogger('jarvis.youtube')
 
 
@@ -50,7 +51,7 @@ class DiscoverTool(Tool):
     def execute(self, arguments):
         if arguments.playlist_id:
             return self._playlist(arguments.playlist_id)
-        key = (' '.join(arguments.query.casefold().split()), self.language)
+        key = self._cache_key(arguments.query)
         cached = self.cache.get(key)
         if cached and self.clock() - cached[0] < CACHE_SECONDS:
             log.info('YouTube discovery cache hit')
@@ -112,6 +113,11 @@ class DiscoverTool(Tool):
                 for key_name, limit in (('videos', 5), ('playlists', 3), ('channels', 3)):
                     output[key_name] = output[key_name][:limit]
                 items = [item for group in output.values() for item in group]
+                eligible = {item['id'] for item in items}
+                for group in groups.values():
+                    for item in group:
+                        log.info("YouTube discovery candidate id=%s type=%s label=%s", item['id'],
+                                 item['type'], 'match' if item['id'] in eligible else 'no-match')
                 for index, item in enumerate(items, 1):
                     item['number'] = index
                 labeler = label_results.get()
@@ -129,10 +135,17 @@ class DiscoverTool(Tool):
                 self.cache = {k: v for k, v in self.cache.items() if self.clock() - v[0] < CACHE_SECONDS}
                 if len(self.cache) >= 64:
                     self.cache.pop(next(iter(self.cache)))
-                self.cache[key] = (self.clock(), copy.deepcopy(result))
+                if items:
+                    self.cache[key] = (self.clock(), copy.deepcopy(result))
                 return ToolExecutionResult(True, result)
         except YouTubeError as exc:
             return ToolExecutionResult(False, {'status': exc.code}, error=str(exc))
+
+    def _cache_key(self, query):
+        return (' '.join(query.casefold().split()), self.language)
+
+    def discard_cached(self, query):
+        self.cache.pop(self._cache_key(query), None)
 
     def _playlist(self, identifier):
         if not PLAYLIST.fullmatch(identifier):

@@ -239,6 +239,27 @@ class PlayTool(BaseYouTubeTool):
                         found_title = html.unescape(str(first.get("title") or "YouTube search result"))
                         channel_name = html.unescape(str(first.get('channel_name') or ''))
                         channel_id = first.get('channel_id')
+                    from app.youtube.discover import label_play_results
+                    labeler = label_play_results.get()
+                    if labeler:
+                        candidates = [
+                            {'id': item['video_id'], 'title': str(item.get('title') or '')[:300],
+                             'description': str(item.get('description') or '')[:500]}
+                            for item in results if VIDEO_ID.fullmatch(str(item.get('video_id') or ''))
+                        ] or [{'id': identifier, 'title': found_title or '', 'description': ''}]
+                        labels = labeler(candidates)
+                        for item in candidates:
+                            label = 'match' if labels.get(item['id']) == 'match' else 'no-match'
+                            logging.getLogger('jarvis.youtube').info('YouTube play candidate id=%s label=%s', item['id'], label)
+                        if labels.get(identifier) != 'match':
+                            from app.youtube_tools import _display
+                            title = _display(found_title or identifier)
+                            return ToolExecutionResult(True, {
+                                'status': 'needs_choice', 'missing_slot': '__play_offer',
+                                'candidates': [{'id': identifier, 'title': title}],
+                                'message': f"I couldn't find that. Closest result: {title}. Want me to play it?",
+                            })
+                    if results:
                         self.state.references.video_search_cache[normalize_video_name(query)] = identifier
                 url = video_url(identifier)
             else:
@@ -293,7 +314,7 @@ class PlayTool(BaseYouTubeTool):
                                                 'destination': arguments.open_in or 'app'}, verified=True)
                 result.data['verification_checks'] = (verification.checks or {}) if verification else {}
                 if verification and verification.outcome == 'verified':
-                    result.data['message'] = f'Playback observed for matching title: {title}'
+                    result.data['message'] = f'Launched and playing: {title}'
                 else:
                     result.data['message'] = "Launched, but couldn't confirm playback" + (f': {verification.reason}' if verification else '')
             return result

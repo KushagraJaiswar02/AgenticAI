@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock, patch
 import pytest
 from app.youtube.state import YouTubeState
@@ -80,7 +81,7 @@ def test_open_binds_only_after_verified_playback(outcome, should_bind):
          patch('app.media_session.configured_app_id', return_value='app-id'):
         result = PlayTool(service, state).call({'kind': 'video', 'ref': 'song title'})
     assert bool(state.references.slots.get('youtube_video')) is should_bind
-    assert ('Playback observed' in result.data['message']) is should_bind
+    assert ('Launched and playing:' in result.data['message']) is should_bind
     if not should_bind:
         assert "couldn't confirm" in result.data['message']
 
@@ -114,13 +115,14 @@ def test_original_song_request_plays_search_result_without_second_tool_enabled_m
     service.api.search.return_value = {'videos': [{'video_id': VID, 'title': 'Mahabharat title song'}]}
     provider = FakeLLMProvider([
         LLMResponse(tool_call=ToolCall('youtube_play', {'kind': 'video', 'ref': 'old mahabharat opening song'})),
+        LLMResponse(text=json.dumps({VID: 'match'})),
         LLMResponse(text='{"remaining": ""}'),
     ])
     agent = Orchestrator(provider, ToolRegistry([PlayTool(service, state.youtube)]), state=state)
     with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened in YouTube app window'})) as opening:
         answer = agent.process('can you play old mahabharat opening song for me?')
-    assert 'Mahabharat title song' in answer and len(provider.calls) == 2
-    assert provider.calls[0].tools and provider.calls[1].tools == []
+    assert 'Mahabharat title song' in answer and len(provider.calls) == 3
+    assert provider.calls[0].tools and all(call.tools == [] for call in provider.calls[1:])
     assert opening.call_args.args[0] == video_url(VID)
 
 

@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.research_budget import active_research
+from app.metrics import redact
 from app.youtube_identity import video_id, video_identity, video_url
 
 
@@ -175,6 +176,9 @@ class YouTubeAPI:
     def _get(self, client: httpx.Client, endpoint: str, params: dict, schema, budget: _RequestBudget, *, max_attempts: int = 2):
         for attempt in range(max_attempts):
             remaining = budget.reserve()
+            if endpoint == "search" and isinstance(params.get("q"), str):
+                logging.getLogger("jarvis.youtube").info("YouTube API search query=%s",
+                                                       json.dumps(redact(params["q"]), ensure_ascii=False))
             logging.getLogger("jarvis.youtube").info("YouTube API %s estimated quota units: %s", endpoint, 100 if endpoint == "search" else 1)
             try:
                 with client.stream("GET", endpoint, params=params,

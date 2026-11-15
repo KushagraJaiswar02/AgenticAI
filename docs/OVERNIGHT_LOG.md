@@ -10,3 +10,11 @@ Discovery numbers its results, binds a typed collection in the reference store, 
 - Files: app/orchestrator.py, app/session.py, app/path_resolver.py, app/filesystem_context.py, tests/test_overnight_context.py, tests/test_youtube_conversation.py.
 - Tests: three search choice forms, empty list, compound cancel, and create-then-list. Updated an enum-validation fixture to avoid the new intentional empty-choice guard.
 - Suite: 892 passed, 74 skipped. Unit-tested, not run live (YouTube results and playback, real-provider pronoun selection).
+
+## Task 4
+
+- Status: done. Confirmed that free-form playback selected the first candidate without checking relevance. The request now uses isolated discovery labeling with the original wording. A missing or negative match offers the closest candidate for an explicit yes. Confirmed playback now says Launched and playing.
+- System design playlists: the mixed query appends tutorial. Playlist eligibility requires a valid playlist ID and integer itemCount; the orchestrator also removes non-playlists for playlist-only requests. The labeler runs after eligibility and only decorates items, so it cannot cause the empty list. Without the original API payload, no playlist returned versus missing/malformed enrichment remains unverified. Thresholds are unchanged. Empty and filtered-empty results are not reused.
+- Files: app/orchestrator.py, app/youtube/discover.py, app/youtube/tools.py, app/youtube_api.py, tests/test_youtube_conversation.py, tests/test_overnight_relevance.py.
+- Tests: fake relevance match and no-match with explicit approval, search query and labels, empty response and all-filtered response. The song test now expects isolated relevance and remainder calls, with no second tool-enabled call.
+- Suite: 896 passed, 74 skipped. Unit-tested, not run live (real-provider relevance, real YouTube results and playback).
