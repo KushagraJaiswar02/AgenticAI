@@ -205,7 +205,8 @@ def test_create_file_physically_verifies_content_and_context(tmp_path: Path):
 
     target = context.workspace_root / "square.py"
     assert result.success is True
-    assert result.data == {"path": str(target), "status": "created", "created": True, "verified": True}
+    assert result.data == {"path": str(target), "status": "created", "created": True, "verified": True,
+                           "bytes_written": target.stat().st_size}
     assert target.exists() and target.is_file()
     assert target.read_text(encoding="utf-8") == content
     assert context.last_created_path == target

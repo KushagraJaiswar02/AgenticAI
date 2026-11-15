@@ -228,7 +228,7 @@ class ConversationState:
             if self._mentions_recent_file(lowered):
                 arguments["path"] = "file we just created"
             else:
-                target = self._target_after(tokens, {"to", "in", "into"})
+                target = self._target_after(tokens, {"to", "in", "into"}, skip_numeric_range=True)
             if not self._mentions_recent_file(lowered) and target:
                 arguments["path"] = target
             elif arguments.get("path") == arguments.get("content"):
@@ -349,11 +349,14 @@ class ConversationState:
         return values
 
     @staticmethod
-    def _target_after(tokens: list[str], prepositions: set[str]) -> str | None:
+    def _target_after(tokens: list[str], prepositions: set[str], *, skip_numeric_range: bool = False) -> str | None:
         lowered = [token.lower() for token in tokens]
         wanted = {item.lower() for item in prepositions}
         for index, token in enumerate(lowered):
             if token in wanted and index + 1 < len(tokens):
+                if (skip_numeric_range and token == "to" and index > 0
+                        and tokens[index - 1].isdecimal() and tokens[index + 1].isdecimal()):
+                    continue
                 target = tokens[index + 1:]
                 while target and target[0].lower() in {"the", "file", "folder", "directory"}:
                     target.pop(0)

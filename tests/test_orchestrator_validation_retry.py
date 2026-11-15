@@ -4,7 +4,7 @@ import pytest
 
 from app.fake_provider import FakeLLMProvider
 from app.filesystem_context import FilesystemContext
-from app.filesystem_security import FilesystemBoundary, FilesystemBoundaryError
+from app.filesystem_security import FilesystemBoundary
 from app.filesystem_tools import PathInput, create_filesystem_tools
 from app.llm import LLMResponse, ToolCall
 from app.orchestrator import Orchestrator
@@ -53,8 +53,7 @@ def test_boundary_error_does_not_trigger_validation_retry(tmp_path: Path):
         [LLMResponse(tool_call=ToolCall("read_file", {"path": r"C:\outside.txt"}))],
     )
 
-    with pytest.raises(FilesystemBoundaryError):
-        orchestrator.process("read the outside file")
+    assert "I blocked read_file because" in orchestrator.process("read the outside file")
 
     assert len(provider.calls) == 1
 

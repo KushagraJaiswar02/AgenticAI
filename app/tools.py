@@ -8,6 +8,7 @@ import logging
 import os
 import operator
 import platform
+import re
 import shutil
 import subprocess
 import time
@@ -25,8 +26,10 @@ from app.errors import ApplicationError
 from app.llm import ToolDefinition
 from app.audit import AuditLogger
 from app.confirmation import ConfirmationManager, ConfirmationRequest
+from app.filesystem_security import FilesystemBoundaryError
 from app.research_budget import ResearchLimitReached
 from app.policy import (
+    ConfirmationDeclinedError,
     ConfirmationRequiredError,
     PolicyAction,
     PolicyDeniedError,
@@ -177,10 +180,13 @@ class ToolRegistry:
         result = None
         error = None
         try:
-            result = self._execute_instrumented(name, arguments, **kwargs)
+            with metrics.timed_phase("tool"):
+                result = self._execute_instrumented(name, arguments, **kwargs)
             return result
         except BaseException as exc:
             error = exc
+            if isinstance(exc, (FilesystemBoundaryError, PolicyDeniedError)) and not hasattr(exc, "tool_name"):
+                exc.tool_name = name
             raise
         finally:
             metrics.parent_tool.reset(token)
@@ -217,6 +223,14 @@ class ToolRegistry:
         if name == "create_file":
             self._logger.debug("LLM tool arguments: %s", self._safe_filesystem_arguments(original_arguments))
         arguments = tool.normalize_arguments(arguments)
+        if name.startswith("youtube_"):
+            for field in ("ref", "query"):
+                value = arguments.get(field)
+                if isinstance(value, str):
+                    safe = re.sub(r"(://)[^/\s]*@", r"\1[REDACTED]@", metrics.redact(value))
+                    safe = re.sub(r"(?i)([?&](?:key|api[-_]?key|token|access[-_]?token|signature|sig|password|secret)=)[^&\s]+",
+                                  r"\1[REDACTED]", safe)
+                    self._logger.info("youtube_tool tool=%s %s=%s", name, field, json.dumps(safe, ensure_ascii=False))
         replay_key = None
         if completed_actions is not None and tool.risk_level != RiskLevel.SAFE and tool.input_model is not None:
             try:
@@ -256,6 +270,8 @@ class ToolRegistry:
             confirmation_result = "approved" if approved else "rejected"
             if not approved:
                 self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments=arguments, policy_decision=decision.action.value, confirmation_required=True, confirmation_result=confirmation_result, execution_result="not_executed", provider=provider, duration=time.perf_counter() - started)
+                if confirmation_response.strip().lower() in {"", "n", "no", "cancel"}:
+                    raise ConfirmationDeclinedError("Cancelled, nothing was changed.")
                 raise PolicyDeniedError("Confirmation was rejected, expired, or did not match this exact action")
         execution_state = "failed"
         navigation_audit = {}

@@ -1,6 +1,9 @@
 from unittest.mock import Mock, patch
 
+import pytest
+
 from app.fake_provider import FakeLLMProvider
+from app.llm import LLMResponse, ToolCall
 from app.orchestrator import Orchestrator
 from app.session import ConversationState
 from app.tools import ToolExecutionResult, ToolRegistry
@@ -12,7 +15,7 @@ OTHER = 'UC' + 'b' * 22
 VIDEO = 'abcdefghijk'
 
 
-def agent():
+def agent(responses=()):
     state = ConversationState(youtube=YouTubeState())
     service = Mock()
     service.resolve.side_effect = [
@@ -23,12 +26,14 @@ def agent():
     service.latest.return_value = {'video_id': VIDEO, 'title': 'Latest title'}
     service.api.metadata.return_value = {VIDEO: {'video_id': VIDEO, 'title': 'Latest title', 'channel_name': 'ComicVerse', 'channel_id': CHANNEL, 'duration': 'PT1M'}}
     registry = ToolRegistry([OpenChannelTool(service, state.youtube), LatestTool(service, state.youtube), PlayTool(service, state.youtube)])
-    provider = FakeLLMProvider([])
+    provider = FakeLLMProvider(responses)
     return Orchestrator(provider, registry, state=state), service, state, provider
 
 
 def test_selected_channel_continues_original_latest_video_request():
-    jarvis, service, state, provider = agent()
+    jarvis, service, state, provider = agent([
+        LLMResponse(tool_call=ToolCall("youtube_open_channel", {"handle_or_name": "comicverse"})),
+    ])
     with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Launched'})) as launch, \
          patch('app.media_session.verify_launch') as verify:
         verify.return_value.outcome = 'unavailable'
@@ -42,7 +47,7 @@ def test_selected_channel_continues_original_latest_video_request():
     assert service.resolve.call_args_list[1].args == (CHANNEL,)
     service.latest.assert_called_once_with('PLuploads')
     assert launch.call_count == 1 and f'v={VIDEO}' in launch.call_args.args[0]
-    assert 'Launched' in answer and state.pending_clarification is None and not provider.calls
+    assert 'Launched' in answer and state.pending_clarification is None and len(provider.calls) == 1
 
 
 def test_current_channel_latest_is_fetched_before_playing_despite_typo():
@@ -72,7 +77,8 @@ def test_latest_lookup_failure_never_plays_a_stale_video():
 
 
 def test_unique_named_channel_resolves_and_plays_without_opening_channel():
-    jarvis, service, _, provider = agent()
+    jarvis, service, state, provider = agent()
+    state.youtube.set_channel(CHANNEL, "ComicVerse", "PLuploads")
     service.resolve.side_effect = None
     service.resolve.return_value = {'channel_id': CHANNEL, 'title': 'ComicVerse', 'uploads': 'PLuploads'}
     with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Launched'})) as launch, \

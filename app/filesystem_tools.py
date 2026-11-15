@@ -298,7 +298,8 @@ class CreateFileTool(FilesystemTool):
         if not path.exists() or not path.is_file():
             return ToolExecutionResult(False, data=None, error=f"File creation could not be verified at '{path}'")
         self.context.remember_file(path, created=True)
-        return ToolExecutionResult(True, {"path": str(path), "status": "created", "created": True, "verified": True})
+        return ToolExecutionResult(True, {"path": str(path), "status": "created", "created": True, "verified": True,
+                                          "bytes_written": path.stat().st_size})
 
 
 class WriteFileTool(FilesystemTool):
@@ -313,7 +314,8 @@ class WriteFileTool(FilesystemTool):
             raise ToolArgumentError("The destination parent directory does not exist")
 
     def confirmation_prompt(self, arguments: dict[str, Any]) -> str:
-        return f"This will write to:\n    {arguments['path']}\n\nContent:\n    {arguments['content']}\n\nProceed? [y/N]"
+        action = "overwrite" if Path(arguments["path"]).exists() else "write to"
+        return f"This will {action}:\n    {arguments['path']}\n\nContent:\n    {arguments['content']}\n\nProceed? [y/N]"
 
     def execute(self, arguments: WriteInput | dict[str, Any]) -> ToolExecutionResult:
         path = self._path(arguments.path if isinstance(arguments, WriteInput) else arguments["path"])
@@ -322,7 +324,7 @@ class WriteFileTool(FilesystemTool):
             raise ToolArgumentError("Files are limited to 1 MB")
         path.write_text(content, encoding="utf-8")
         self.context.remember_file(path, modified=True)
-        return ToolExecutionResult(True, {"path": str(path), "status": "written"})
+        return ToolExecutionResult(True, {"path": str(path), "status": "written", "bytes_written": path.stat().st_size})
 
 
 class CopyFileTool(FilesystemTool):

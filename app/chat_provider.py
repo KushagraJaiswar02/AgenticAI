@@ -10,7 +10,7 @@ from app.browser_observation import browser_summary_input
 from app import metrics
 from app import llm_attempt_cap as cap
 from app.errors import InvalidProviderResponseError, LLMProviderError
-from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition, READ_FILE_AMBIGUITY_INSTRUCTION
+from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition, TOOL_USE_INSTRUCTION
 from app.request_shape import chat_shape
 from app.research_budget import ResearchLimitReached, active_research, research_timeout
 
@@ -55,7 +55,7 @@ class ChatCompletionProvider(LLMProvider):
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_instruction or (
                 "Tools are optional capabilities. If no tool is relevant, answer "
-                "the user's question directly using your own knowledge. " + READ_FILE_AMBIGUITY_INSTRUCTION
+                "the user's question directly using your own knowledge. " + TOOL_USE_INSTRUCTION
             )},
         ]
         for item in conversation or []:

@@ -103,7 +103,7 @@ def test_named_song_invalid_search_result_never_opens():
     opening.assert_not_called()
 
 
-def test_original_song_request_plays_search_result_without_second_model_call():
+def test_original_song_request_plays_search_result_without_second_tool_enabled_model_call():
     from app.fake_provider import FakeLLMProvider
     from app.llm import LLMResponse, ToolCall
     from app.orchestrator import Orchestrator
@@ -112,11 +112,15 @@ def test_original_song_request_plays_search_result_without_second_model_call():
     state = ConversationState()
     service = Mock()
     service.api.search.return_value = {'videos': [{'video_id': VID, 'title': 'Mahabharat title song'}]}
-    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_play', {'kind': 'video', 'ref': 'old mahabharat opening song'}))])
+    provider = FakeLLMProvider([
+        LLMResponse(tool_call=ToolCall('youtube_play', {'kind': 'video', 'ref': 'old mahabharat opening song'})),
+        LLMResponse(text='{"remaining": ""}'),
+    ])
     agent = Orchestrator(provider, ToolRegistry([PlayTool(service, state.youtube)]), state=state)
     with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened in YouTube app window'})) as opening:
         answer = agent.process('can you play old mahabharat opening song for me?')
-    assert 'Mahabharat title song' in answer and len(provider.calls) == 1
+    assert 'Mahabharat title song' in answer and len(provider.calls) == 2
+    assert provider.calls[0].tools and provider.calls[1].tools == []
     assert opening.call_args.args[0] == video_url(VID)
 
 
@@ -159,14 +163,16 @@ def test_multiturn_native_flow_and_no_browser_calls():
     service.playlists.return_value = ([{'id': PID, 'title': 'List', 'video_count': 1}], None)
     service.first_video.return_value = VID
     calls = [('youtube_open_channel', {'handle_or_name': '@channel'}), ('youtube_channel_latest_video', {}), ('youtube_list_playlists', {}), ('youtube_play', {'kind': 'playlist', 'ref': 'that playlist'})]
-    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall(name, args)) for name, args in calls])
+    provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall(name, args)) for name, args in calls]
+                               + [LLMResponse(text='{"remaining": ""}')])
     registry = ToolRegistry([OpenChannelTool(service, state.youtube), LatestTool(service, state.youtube), PlaylistsTool(service, state.youtube), PlayTool(service, state.youtube)])
     agent = Orchestrator(provider, registry, state=state)
     with patch('app.youtube.tools._open', return_value=ToolExecutionResult(True, {'message': 'Opened'})):
         for prompt in ['open xyz channel', 'tell me about their latest video', 'what playlists does it have', 'play that playlist']:
             assert agent.process(prompt)
     assert service.first_video.call_args.args == (PID,)
-    assert len(provider.calls) == 4 and all(call.tool_call is None for call in provider.calls)
+    assert len(provider.calls) == 5 and all(call.tool_call is None for call in provider.calls)
+    assert provider.calls[-1].tools == []
 
 
 def test_plain_name_search_cost_and_ambiguity(caplog):

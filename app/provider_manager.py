@@ -176,7 +176,7 @@ class ProviderManager(LLMProvider):
                         f"{failures[0].describe()}. {name} "
                         + ("summarized the browser evidence already collected.\n\n" if recovery_instruction == BROWSER_SUMMARY_INSTRUCTION else "responded using the results already collected.\n\n")
                         + f"{response.text.strip()}"
-                    ))
+                    ), recovered=True)
                 turn.provider_name = name if response.tool_call is not None else None
                 if response.tool_call is not None:
                     turn.receipt = object()

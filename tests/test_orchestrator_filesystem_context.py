@@ -78,7 +78,7 @@ def test_missing_context_asks_for_target(tmp_path: Path):
         [LLMResponse(tool_call=ToolCall("write_file", {"path": "x", "content": "wrong"}))],
     )
     result = orchestrator.process('write "x" to it')
-    assert "Which filesystem object do you mean" in result
+    assert result == "Which filename should I write to?"
 
 
 def test_missing_context_rename_asks_instead_of_selecting_directory(tmp_path: Path):
@@ -188,7 +188,7 @@ def test_two_turn_create_then_write_receives_prior_history_and_uses_context(tmp_
     assert second_turn.conversation[0].content == "create a file named green lanterns.txt in the workspace"
     assert "TOOL_CALL create_file" in second_turn.conversation[1].content
     assert "TOOL_RESULT create_file" in second_turn.conversation[2].content
-    assert second_turn.conversation[3].content == "done"
+    assert second_turn.conversation[3].content == f"Created {target} (0 bytes written)."
     assert context.last_created_path == target
 
 

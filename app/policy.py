@@ -31,6 +31,10 @@ class PolicyDeniedError(PolicyError):
     """Raised when a tool is forbidden or otherwise denied."""
 
 
+class ConfirmationDeclinedError(PolicyDeniedError):
+    """Raised when the user declines a confirmation."""
+
+
 class ConfirmationRequiredError(PolicyError):
     """Raised when execution needs an exact, user-approved confirmation."""
 

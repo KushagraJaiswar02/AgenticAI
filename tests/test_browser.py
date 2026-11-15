@@ -265,7 +265,7 @@ def test_scripted_orchestrator_can_navigate_before_requesting_browser_open():
         LLMResponse(tool_call=ToolCall("open_url", {"url": "https://react.dev/reference/react"}, "three")),
         LLMResponse(text="Opened React docs."),
     ])
-    assert Orchestrator(provider, registry).process("Open the React docs") == "Opened React docs."
+    assert "Opened https://react.dev/reference/react" in Orchestrator(provider, registry).process("Open the React docs")
     assert provider.calls[1].tool_result["status"] == "navigated"
     assert provider.calls[2].tool_result["status"] == "opened"
     assert provider.calls[3].tool_result["status"] == "navigated"

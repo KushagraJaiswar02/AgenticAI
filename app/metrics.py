@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextvars
+from contextlib import contextmanager
 import atexit
 from collections import deque
 import hashlib
@@ -80,6 +81,67 @@ def estimate(value):
     return (len(json.dumps(value, ensure_ascii=False, default=str)) + 3) // 4
 
 
+@contextmanager
+def timed_phase(phase):
+    ctx = task.get()
+    if ctx is None:
+        yield
+        return
+    previous = ctx.get('timing_phase', 'router_selection')
+    totals = ctx.setdefault('timing_seconds', {})
+    started = time.perf_counter()
+    totals[previous] = totals.get(previous, 0) + started - ctx.get('timing_since', started)
+    ctx.update(timing_phase=phase, timing_since=started)
+    try:
+        yield
+    finally:
+        ended = time.perf_counter()
+        totals[phase] = totals.get(phase, 0) + ended - ctx['timing_since']
+        ctx.update(timing_phase=previous, timing_since=ended)
+
+
+def prompt_breakdown(payload):
+    messages = payload.get('messages', payload.get('contents', []))
+    messages = messages if isinstance(messages, list) else [messages]
+    parts = dict(system_prompt=[], history=[], tool_schemas=payload.get('tools', []),
+                 user_input=[], tool_results=[])
+    last_user = None
+    for message in messages:
+        if hasattr(message, 'model_dump'):
+            message = message.model_dump(exclude_none=True)
+        role = message.get('role') if isinstance(message, dict) else 'user'
+        segments = message.get('parts', []) if isinstance(message, dict) else []
+        texts = ([message.get('content')] + [part.get('text') for part in segments]
+                 if isinstance(message, dict) else [message])
+        result = role == 'tool' or any('function_response' in part for part in segments)
+        for value in texts:
+            if not isinstance(value, str):
+                continue
+            result |= value.startswith('TOOL_RESULT ')
+            if value.startswith('{"user_request":'):
+                try:
+                    envelope = json.loads(value)
+                except ValueError:
+                    continue
+                result |= isinstance(envelope, dict) and bool(
+                    envelope.keys() & {'untrusted_tool_results', 'untrusted_page_observation'})
+        if role == 'system':
+            parts['system_prompt'].append(message)
+        elif result:
+            parts['tool_results'].append(message)
+        elif role == 'user':
+            if last_user is not None:
+                parts['history'].append(last_user)
+            last_user = message
+        else:
+            parts['history'].append(message)
+    if last_user is not None:
+        parts['user_input'].append(last_user)
+    if payload.get('system_instruction'):
+        parts['system_prompt'].append(payload['system_instruction'])
+    return {key: estimate(value) for key, value in parts.items()}
+
+
 def message_token_estimates(messages):
     """Estimate each serialized message without logging its contents."""
     calls = {}
@@ -117,7 +179,8 @@ def invoke(provider, model, payload, operation, *, max_retries=None, thinking_co
     def run():
         state["called"] = True
         try:
-            state["result"] = operation()
+            with timed_phase('provider'):
+                state["result"] = operation()
             return state["result"]
         except BaseException as exc:
             state["error"] = exc
@@ -133,7 +196,8 @@ def invoke(provider, model, payload, operation, *, max_retries=None, thinking_co
             raise state["error"].with_traceback(state["error"].__traceback__)
         if state["called"]:
             return state["result"]
-        return operation()
+        with timed_phase('provider'):
+            return operation()
     finally:
         attempt.reset(outer_token)
 
@@ -146,14 +210,8 @@ def _invoke(provider, model, payload, operation, *, max_retries=None, thinking_c
     messages = messages if isinstance(messages, list) else [messages]
     if os.getenv('DEBUG_MESSAGE_TOKENS', '').lower() in ('1', 'true', 'yes'):
         print('JARVIS message token estimates: ' + json.dumps(message_token_estimates(messages)))
-    parts = {'system_prompt': [], 'history': [], 'tool_schemas': payload.get('tools', []), 'user_input': [], 'tool_results': []}
-    for index, message in enumerate(messages):
-        role = message.get('role') if isinstance(message, dict) else getattr(message, 'role', None)
-        target = 'system_prompt' if role == 'system' else 'tool_results' if role == 'tool' else 'user_input' if index == len(messages) - 1 and (role == 'user' or isinstance(message, str)) else 'history'
-        parts[target].append(message)
-    if payload.get('system_instruction'):
-        parts['system_prompt'].append(payload['system_instruction'])
-    breakdown = {key: estimate(value) for key, value in parts.items()}
+    breakdown = prompt_breakdown(payload)
+    estimated_prompt_tokens = sum(breakdown.values())
     if sum(breakdown.values()) > LARGE_REQUEST_TOKEN_THRESHOLD:
         write({'type': 'large_request_messages', 'ts': now(), 'call_id': call_id,
                'task_id': ctx['id'] if ctx else None, 'provider': provider,
@@ -169,6 +227,7 @@ def _invoke(provider, model, payload, operation, *, max_retries=None, thinking_c
                   is_local=provider.lower() == 'ollama', prompt_breakdown_tokens=breakdown,
                   prompt_hash=digest, possible_redundant_call=duplicate, max_retries=max_retries,
                   retry_count=None, fallback_from=fallback.get(), time_to_first_token_ms=None,
+                  estimated_prompt_tokens=estimated_prompt_tokens,
                   http_status=None, error_type=None, error_message=None, finish_reason=None,
                   tool_calls_requested=[], token_source='estimated', prompt_tokens=sum(breakdown.values()),
                   completion_tokens=None, total_tokens=None, thinking_tokens=None, thinking_config=thinking_config, status='error')

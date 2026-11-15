@@ -188,6 +188,7 @@ def test_cli_finally_closes_browser(monkeypatch, exits_with_error):
     monkeypatch.setattr(main, "configure_logging", Mock())
     for name in ("Database", "create_llm_provider", "FilesystemBoundary", "Orchestrator", "ToolRegistry"):
         monkeypatch.setattr(main, name, Mock())
+    main.FilesystemBoundary.return_value.roots = ()
     monkeypatch.setattr(main, "FilesystemContext", Mock())
     monkeypatch.setattr(main, "BrowserContext", lambda: browser)
     monkeypatch.setattr(main, "create_filesystem_tools", lambda *_: [])

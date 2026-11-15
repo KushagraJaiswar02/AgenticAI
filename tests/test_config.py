@@ -47,6 +47,23 @@ def test_workspace_configuration_loads(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert settings.filesystem_allowed_roots == (str(tmp_path),)
 
 
+@pytest.mark.parametrize("configured_workspace", [False, True])
+def test_default_allowed_root_is_workspace(monkeypatch, tmp_path, configured_workspace):
+    project = tmp_path / "project"
+    project.mkdir()
+    workspace = tmp_path / "workspace" if configured_workspace else project
+    workspace.mkdir(exist_ok=True)
+    monkeypatch.setenv("JARVIS_PROJECT_ROOT", str(project))
+    monkeypatch.delenv("JARVIS_ALLOWED_ROOTS", raising=False)
+    if configured_workspace:
+        monkeypatch.setenv("JARVIS_WORKSPACE", str(workspace))
+    else:
+        monkeypatch.delenv("JARVIS_WORKSPACE", raising=False)
+    settings = load_settings(dotenv_path=str(tmp_path / "missing.env"))
+    assert settings.jarvis_workspace == str(workspace)
+    assert settings.filesystem_allowed_roots == (str(workspace),)
+
+
 def test_ollama_models_and_timeouts_are_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setenv("OLLAMA_SIMPLE_MODEL", "fast-model")

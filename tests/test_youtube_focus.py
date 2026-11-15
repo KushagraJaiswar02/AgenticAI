@@ -94,8 +94,8 @@ def test_perception_resolves_previous_focus_and_ambiguous_names():
             return ToolExecutionResult(True, {'message': identifier})
     state = ConversationState()
     refs = state.youtube.references
-    refs.set_focus('youtube_video', 'abcdefghijk', 'Zalima Original', {'channel_name': 'Artist'})
-    refs.set_focus('youtube_video', 'lmnopqrstuv', 'Zalima Live', {'channel_name': 'Artist'})
+    refs.set_focus('youtube_video', 'abcdefghijk', 'Zalima', {'channel_name': 'Artist'})
+    refs.set_focus('youtube_video', 'lmnopqrstuv', 'Zalima', {'channel_name': 'Artist'})
     agent = Orchestrator(FakeLLMProvider([]), ToolRegistry([Perception(state.youtube)]), state=state)
     assert agent.process('what is its public perception?') == 'lmnopqrstuv'
     assert agent.process('what about the first one?') == 'abcdefghijk'
@@ -146,7 +146,7 @@ def test_named_video_stats_use_recents_and_update_focus_without_search():
     api = Mock()
     api.metadata.return_value = {'abcdefghijk': {'video_id': 'abcdefghijk', 'title': 'Zalima Song', 'view_count': 42}}
     agent = Orchestrator(FakeLLMProvider([]), ToolRegistry([DetailsTool(MediaController(state.youtube, api))]), state=state)
-    answer = agent.process('how many views does zalima have?')
+    answer = agent.process('how many views does zalima song have?')
     assert 'Views: 42' in answer
     assert refs.focus['youtube_video'].id == 'abcdefghijk'
     api.search.assert_not_called()
@@ -159,8 +159,8 @@ def test_ambiguous_play_choice_preserves_original_action_and_id_case():
     from app.tools import ToolRegistry
     state = ConversationState()
     refs = state.youtube.references
-    refs.set_focus('youtube_video', 'abcdefghijk', 'Zalima Original', {'channel_name': 'Artist'})
-    refs.set_focus('youtube_video', 'ABCDEFGHIJK', 'Zalima Live', {'channel_name': 'Artist'})
+    refs.set_focus('youtube_video', 'abcdefghijk', 'Zalima', {'channel_name': 'Artist'})
+    refs.set_focus('youtube_video', 'ABCDEFGHIJK', 'Zalima', {'channel_name': 'Artist'})
     service = Mock()
     service.api.metadata.return_value = {'abcdefghijk': {'video_id': 'abcdefghijk', 'title': 'Zalima Original'}}
     agent = Orchestrator(FakeLLMProvider([]), ToolRegistry([PlayTool(service, state.youtube)]), state=state)

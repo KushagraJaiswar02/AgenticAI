@@ -97,8 +97,9 @@ def load_settings(*, dotenv_path: str | None = None) -> Settings:
     if min(request_timeout, gemini_timeout, openrouter_timeout, groq_timeout, ollama_timeout) <= 0 or context_window <= 0:
         raise ConfigurationError("Timeouts and context window must be positive")
 
-    project_root = str(Path(os.getenv("JARVIS_PROJECT_ROOT", "").strip() or os.getcwd()).expanduser().resolve())
-    workspace_root = str(Path(os.getenv("JARVIS_WORKSPACE", "").strip() or Path(project_root).parent).expanduser().resolve())
+    configured_project = os.getenv("JARVIS_PROJECT_ROOT", "").strip()
+    workspace_root = str(Path(os.getenv("JARVIS_WORKSPACE", "").strip() or configured_project or os.getcwd()).expanduser().resolve())
+    project_root = str(Path(configured_project).expanduser().resolve()) if configured_project else workspace_root
     allowed_value = os.getenv("JARVIS_ALLOWED_ROOTS", "").strip() or workspace_root
     general = os.getenv("OLLAMA_GENERAL_MODEL", os.getenv("OLLAMA_SIMPLE_MODEL", "llama3.2:3b")).strip()
     coding = os.getenv("OLLAMA_CODING_MODEL", os.getenv("OLLAMA_COMPLEX_MODEL", "qwen3:4b")).strip()

@@ -274,7 +274,7 @@ def test_browser_turn_grant_expires_on_return_exception_or_cancellation(browser,
     ])
     orchestrator = Orchestrator(provider, registry)
     if outcome == "success":
-        assert orchestrator.process("Open the fixture") == "Opened"
+        assert f"Opened {approved}/turn." in orchestrator.process("Open the fixture")
     else:
         from app.errors import UnexpectedApplicationError
 

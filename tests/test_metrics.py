@@ -9,6 +9,42 @@ import pytest
 from app import metrics
 
 
+@pytest.mark.parametrize('encoding', ['native', 'text', 'chat', 'summary', 'recovery'])
+def test_followup_accounts_for_directory_listing(encoding, log):
+    from google.genai import types
+
+    result = {'entries': [f'project-{i}' for i in range(43)]}
+    messages = {
+        'native': [types.Content(role='user', parts=[
+            types.Part.from_function_response(name='list_directory', response=result)])],
+        'text': [types.Content(role='user', parts=[
+            types.Part.from_text(text=f'TOOL_RESULT list_directory {json.dumps(result)}')])],
+        'chat': [{'role': 'tool', 'content': json.dumps(result)}],
+        'summary': [json.dumps({'user_request': 'list files', 'untrusted_page_observation': result})],
+        'recovery': [{'role': 'user', 'content': json.dumps(
+            {'user_request': 'list files', 'untrusted_tool_results': result})}],
+    }[encoding]
+    metrics.invoke('test', 'model', {'contents': messages}, lambda: {})
+    row = next(row for row in read(log) if row['type'] == 'llm_call')
+    assert row['prompt_breakdown_tokens']['tool_results'] > 100
+    assert row['prompt_breakdown_tokens']['history'] == 0
+    assert sum(row['prompt_breakdown_tokens'].values()) == row['estimated_prompt_tokens'] == row['prompt_tokens']
+
+
+def test_timing_excludes_nested_provider_time_from_tool(monkeypatch):
+    clock = iter([1, 2, 5, 7])
+    monkeypatch.setattr(metrics.time, 'perf_counter', lambda: next(clock))
+    state = {'timing_since': 0}
+    token = metrics.task.set(state)
+    try:
+        with metrics.timed_phase('tool'):
+            with metrics.timed_phase('provider'):
+                pass
+    finally:
+        metrics.task.reset(token)
+    assert state['timing_seconds'] == {'router_selection': 1, 'tool': 3, 'provider': 3}
+
+
 def test_message_token_estimates_sort_and_identify_tool_results():
     messages = [
         {'role': 'assistant', 'tool_calls': [{'id': 'abc', 'function': {'name': 'read_file'}}]},

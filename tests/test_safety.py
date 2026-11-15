@@ -103,6 +103,30 @@ def test_filesystem_boundary_blocks_traversal_and_outside_paths(tmp_path: Path):
         boundary.resolve(root / ".." / "outside.txt")
 
 
+def test_default_workspace_rejects_outside_list_read_write_and_delete(tmp_path, monkeypatch):
+    from app.config import load_settings
+    from app.filesystem_tools import create_filesystem_tools
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("unchanged", encoding="utf-8")
+    monkeypatch.setenv("JARVIS_PROJECT_ROOT", str(workspace))
+    monkeypatch.delenv("JARVIS_WORKSPACE", raising=False)
+    monkeypatch.delenv("JARVIS_ALLOWED_ROOTS", raising=False)
+    settings = load_settings(dotenv_path=str(tmp_path / "missing.env"))
+    registry = ToolRegistry(create_filesystem_tools(FilesystemBoundary(list(settings.filesystem_allowed_roots))))
+    for name, arguments in [
+        ("list_directory", {"path": str(tmp_path)}),
+        ("read_file", {"path": str(outside)}),
+        ("write_file", {"path": str(outside), "content": "changed"}),
+        ("delete_file", {"path": str(outside)}),
+    ]:
+        with pytest.raises(FilesystemBoundaryError, match="outside"):
+            registry.execute(name, arguments)
+    assert outside.read_text(encoding="utf-8") == "unchanged"
+
+
 def test_filesystem_tools_use_boundary_and_confirmation(tmp_path: Path):
     root = tmp_path / "allowed"
     root.mkdir()

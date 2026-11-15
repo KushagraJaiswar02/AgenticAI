@@ -13,27 +13,68 @@ from app.filesystem_context import FilesystemContext
 from app.filesystem_security import FilesystemBoundary
 from app.filesystem_tools import create_filesystem_tools
 from app.gemini_provider import GeminiProvider
+from app.metrics import estimate
 from app.orchestrator import Orchestrator
 from app.tools import ToolRegistry, WeatherTool, TimeTool, DateTool, CalculatorTool, SystemInfoTool, OpenApplicationTool
 from app.youtube_tools import create_youtube_tools
 from app.youtube.service import YouTubeService
 from app.youtube.state import YouTubeState
 from app.youtube.tools import OpenChannelTool, LatestTool, PlaylistsTool, PlayTool
+from app.youtube.discover import DiscoverTool
+from app.youtube.media_tools import create_media_tools
+from app.youtube.perception import PerceptionTool
+from app.youtube.rating_tools import LikeTool, DislikeTool, ClearRatingTool
 
 
-def schemas(settings):
+SYSTEM_TOOLS = {tool.name for tool in (WeatherTool, TimeTool, DateTool, CalculatorTool, SystemInfoTool, OpenApplicationTool)}
+MEDIA_CONTROLS = {'youtube_status', 'youtube_pause', 'youtube_resume', 'youtube_seek'}
+
+
+def definitions(settings):
     boundary = FilesystemBoundary(list(settings.filesystem_allowed_roots))
     context = FilesystemContext.create(settings.jarvis_workspace, boundary, settings.project_root)
     youtube = create_youtube_tools(None if settings.offline_mode else settings.youtube_data_api_key)
     service, state = YouTubeService(youtube[0].api), YouTubeState()
+    filesystem = create_filesystem_tools(boundary, context)
+    browser = create_browser_tools(BrowserContext())
+    groups = {tool.name: 'filesystem' for tool in filesystem}
+    groups.update({tool.name: 'browser' for tool in browser})
     registry = ToolRegistry([WeatherTool(), TimeTool(), DateTool(), CalculatorTool(), SystemInfoTool(), OpenApplicationTool(),
-        *create_filesystem_tools(boundary, context), *create_browser_tools(BrowserContext()), *youtube,
-        OpenChannelTool(service, state), LatestTool(service, state), PlaylistsTool(service, state), PlayTool(service, state)])
-    return GeminiProvider._to_tool_declarations(Orchestrator(None, tool_registry=registry)._provider_tool_definitions())
+        *filesystem, *browser, *youtube, DiscoverTool(service.api), PerceptionTool(state, service.api),
+        OpenChannelTool(service, state), LatestTool(service, state), PlaylistsTool(service, state), PlayTool(service, state),
+        LikeTool(state, service.api), DislikeTool(state, service.api), ClearRatingTool(state, service.api),
+        *create_media_tools(state, service.api)])
+    return Orchestrator(None, tool_registry=registry)._provider_tool_definitions(), registry.definitions(), groups
+
+
+def schemas(settings):
+    return GeminiProvider._to_tool_declarations(definitions(settings)[0])
+
+
+def print_catalog(settings):
+    tools, registered, groups = definitions(settings)
+    prefix = []
+    rows = []
+    for tool in tools:
+        before = estimate(prefix)
+        prefix.append(tool)
+        rows.append((estimate(prefix) - before, tool.name, True))
+    sent = {tool.name for tool in tools}
+    rows.extend((estimate([tool]), tool.name, False) for tool in registered if tool.name not in sent)
+    print('| Tool | Estimated schema tokens (Gemini metrics) | Group | In normal catalog |')
+    print('| --- | ---: | --- | --- |')
+    for tokens, name, included in sorted(rows, key=lambda row: (-row[0], row[1])):
+        group = 'system' if name in SYSTEM_TOOLS | MEDIA_CONTROLS else groups.get(name)
+        group = group or ('youtube' if name.startswith('youtube_') else 'other')
+        print(f'| {name} | {tokens} | {group} | {"Yes" if included else "No"} |')
+    print(f'| **Total sent ({len(tools)} tools)** | **{estimate(prefix)}** | | |')
 
 
 def main():
     settings = load_settings()
+    if sys.argv[1:] == ['--catalog']:
+        print_catalog(settings)
+        return 0
     if not settings.gemini_api_key:
         print('Gemini API key is not configured', file=sys.stderr); return 1
     client = genai.Client(api_key=settings.gemini_api_key)

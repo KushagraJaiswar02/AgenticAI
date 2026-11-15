@@ -58,6 +58,9 @@ def main() -> int:
     logger = configure_logging()
     try:
         settings = load_settings()
+        boundary = FilesystemBoundary(list(settings.filesystem_allowed_roots))
+        logger.warning("Filesystem workspace=%s allowed_roots=%s", settings.jarvis_workspace, "; ".join(map(str, boundary.roots)))
+        filesystem_context = FilesystemContext.create(settings.jarvis_workspace, boundary, settings.project_root)
         _log_ollama_status(settings, logger)
         Database(settings.database_url)
         llm_provider = create_llm_provider(settings)
@@ -68,8 +71,6 @@ def main() -> int:
         logger.error("Application startup failed: %s", exc)
         return 1
 
-    boundary = FilesystemBoundary(list(settings.filesystem_allowed_roots))
-    filesystem_context = FilesystemContext.create(settings.jarvis_workspace, boundary, settings.project_root)
     browser_context = BrowserContext()
     state = ConversationState(filesystem_context=filesystem_context, browser_context=browser_context)
     youtube_tools = create_youtube_tools(None if settings.offline_mode else settings.youtube_data_api_key)
@@ -133,7 +134,7 @@ def _run_cli_loop(orchestrator: Orchestrator, logger: logging.Logger) -> int:
             print("JARVIS: I could not process that request.")
         except ApplicationError as exc:
             logger.error("Request failed: %s", exc)
-            print("JARVIS: I could not process that request.")
+            print(f"JARVIS: {exc}")
 
 
 if __name__ == "__main__":
