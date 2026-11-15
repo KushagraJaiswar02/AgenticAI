@@ -27,3 +27,10 @@ Discovery numbers its results, binds a typed collection in the reference store, 
 - Files: app/filesystem_security.py, app/filesystem_context.py, app/path_resolver.py, app/filesystem_tools.py, app/session.py, app/orchestrator.py and filesystem/orchestrator regression tests.
 - Tests: cwd default, shared roots and plain refusals, compound directory retry then read, duplicate navigation summary, protected names and multiline size.
 - Suite: 907 passed, 74 skipped. Unit-tested, not run live (CLI and real-provider retry).
+
+## Task 6
+
+- Status: done. Confirmed nested asyncio.run constructs an unawaited _capture coroutine when called from a running loop. The regression reproduced the warning before the fix. Both synchronous verification paths now share capture_sessions, which runs capture on a worker only when the caller owns an active loop.
+- The warning can explain Media session unavailable for that call, but the GTA run has no captured underlying exception or event-loop context. That specific attribution remains a hypothesis, and other availability failures are possible.
+- Files: app/media_session.py, tests/test_media_session.py. Test: fake async capture called from inside a running loop, checks successful capture and no unawaited warning.
+- Suite: 908 passed, 74 skipped. Unit-tested, not run live (Windows media sessions and the GTA run).

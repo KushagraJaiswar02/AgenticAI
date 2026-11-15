@@ -116,7 +116,17 @@ def evaluate_launch(app_id, title, channel, before, after):
 
 
 def capture_sessions():
-    return asyncio.run(_capture())
+    def capture():
+        return asyncio.run(_capture())
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return capture()
+    # The synchronous verifier can be called by a thread that owns an event loop.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(capture).result()
 
 
 def verify_launch(app_id, title, channel, before, *, capture=None, timeout=8.0, interval=0.5, clock=time.monotonic, sleep=time.sleep):
@@ -236,7 +246,7 @@ async def _capture():
 def verify_playback(app_id, expected_title, *, capture=None, delay=2.0, sleep=time.sleep, expect_advancement=False):
     if not app_id:
         return Verification("unavailable", "Installed app media-session identity has not been verified")
-    capture = capture or (lambda: asyncio.run(_capture()))
+    capture = capture or capture_sessions
     first = []
     try:
         first = capture()

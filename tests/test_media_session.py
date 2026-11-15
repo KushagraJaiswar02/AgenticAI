@@ -128,3 +128,27 @@ def test_latest_flow_reports_unverified(monkeypatch):
     result = PlayTool(service, state).call({"kind": "video", "ref": "latest"})
     assert result.success and result.data["message"] == "Launched, but couldn't confirm playback: identity unverified"
     assert opened.call_args.kwargs.get("installed", False) is False
+def test_capture_inside_running_loop_awaits_coroutine(monkeypatch):
+    import asyncio
+    import gc
+    import warnings
+
+    from app import media_session
+
+    async def capture():
+        return ["captured"]
+
+    async def caller():
+        try:
+            return media_session.capture_sessions()
+        except RuntimeError:
+            return None
+
+    monkeypatch.setattr(media_session, "_capture", capture)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        result = asyncio.run(caller())
+        gc.collect()
+    assert not [item for item in caught if "was never awaited" in str(item.message)]
+    assert result == ["captured"]
+
