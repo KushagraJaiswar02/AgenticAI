@@ -34,3 +34,12 @@ Discovery numbers its results, binds a typed collection in the reference store, 
 - The warning can explain Media session unavailable for that call, but the GTA run has no captured underlying exception or event-loop context. That specific attribution remains a hypothesis, and other availability failures are possible.
 - Files: app/media_session.py, tests/test_media_session.py. Test: fake async capture called from inside a running loop, checks successful capture and no unawaited warning.
 - Suite: 908 passed, 74 skipped. Unit-tested, not run live (Windows media sessions and the GTA run).
+
+## Task 7
+
+- Status: done. Confirmed that the orchestrator used a generic reply after the research scope guard. It now names the action and records only the proposed tool type and parsed target host (or null). Authorization rules were not changed. The historical attempted action cannot be recovered from the redacted evidence.
+- Inline scope after a page observation allows get_page_content, get_current_page and open_url. open_url must match an exact URL in the per-turn set: user-provided URLs or eligible links exposed by continued page observations. Normal observed-page links are bounded, query-free and same-origin. A new search after observations is outside this inline scope. The separate autonomous research runner can navigate from a verified Google or DuckDuckGo result page to extracted public result links: it unwraps supported redirects, excludes query-bearing result URLs, and queues candidates from the top-ranked result origin. This is a separate path, not a general host allowlist. Browser URL/public-address checks and document-navigation grants still apply.
+- Options awaiting a decision: (a) admit verified result URLs to inline navigation only under a narrow allowlist and existing checks; reuses the browser but widens the destinations a turn can reach, (b) add a separate headless HTTP reader; can avoid browser state but needs separate DNS, redirect, response and extraction controls, and may miss rendered content, (c) leave the scope unchanged; smallest policy surface, with some inline result pages remaining unread.
+- Files: app/orchestrator.py, tests/test_overnight_browser_scope.py, tests/test_browser_end_to_end.py.
+- Tests: denied navigation and web search report action and host only and do not execute.
+- Suite: 910 passed, 74 skipped. Unit-tested, not run live (controlled Brave and real search pages).

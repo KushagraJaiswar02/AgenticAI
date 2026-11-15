@@ -1339,9 +1339,12 @@ class Orchestrator:
                 )
                 return f"{navigation_failure} I couldn't verify a different destination to read."
             if observations and not self._allows_research_call(original, research_urls):
+                action = original.name if self._tool_registry.get(original.name) else "unknown_tool"
+                target_host = self._research_target_host(url)
                 self._tool_registry.audit_logger.record(
                     request_id=request_id, tool_name="browser_research",
                     execution_result="denied", reason="outside_research_scope",
+                    action=action, target_host=target_host,
                 )
                 source = self._navigation_destination(observations[-1].get("url") or "")
                 proposed_path = re.sub(r"[^\w]", "", destination[3].casefold()) if destination else ""
@@ -1365,7 +1368,9 @@ class Orchestrator:
                             "using the index or reference page when it leads toward an unresolved topic.",
                         }
                 if link_correction is None:
-                    return "I stopped because the proposed action was outside the browser research scope."
+                    label = {"open_url": "navigation", "search_web": "a web search",
+                             "open_browser": "opening a browser"}.get(action, "that tool action")
+                    return f"I blocked {label} because it was outside the browser research scope."
             fingerprint = json.dumps([original.name, original.arguments], sort_keys=True)
             cached = completed_calls.get(original.call_id) if original.call_id else None
             if cached is None:
@@ -1801,6 +1806,18 @@ class Orchestrator:
             *origin,
             posixpath.normpath("/" + unquote(parsed.path).lstrip("/")),
         )
+
+    @staticmethod
+    def _research_target_host(url):
+        if not isinstance(url, str):
+            return None
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            return None
+        if host and re.fullmatch(r"[a-zA-Z0-9.:-]{1,253}", host):
+            return host
+        return None
 
     @staticmethod
     def _allows_research_call(call: ToolCall, urls: set[str]) -> bool:

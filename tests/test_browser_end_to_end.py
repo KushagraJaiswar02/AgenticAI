@@ -1240,7 +1240,8 @@ def test_research_rejects_untrusted_follow_up_actions(browser, site, tool_name, 
         call("get_page_content", {"topics": ["cobalt heron"], "continue_research": True, "wait_ms": 0}),
         call(tool_name, arguments),
     )
-    assert output == "I stopped because the proposed action was outside the browser research scope."
+    label = "navigation" if tool_name == "open_url" else "a web search"
+    assert output == f"I blocked {label} because it was outside the browser research scope."
     assert len(provider.calls) == 3
     assert [path for path in hits if path != "/favicon.ico"] == ["/research-index"]
     assert registry.audit_logger.records[-1]["reason"] == "outside_research_scope"
