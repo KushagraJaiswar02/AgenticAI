@@ -24,7 +24,7 @@ class PathResolver:
             return self.context.workspace_root
         if semantic in {"project", "jarvis project"}:
             return self.context.project_root
-        if semantic in {"current", "current directory", "here", "this folder"}:
+        if semantic in {"current", "current directory", "here"}:
             return self.context.current_directory
         if semantic in {"this project"}:
             return self.context.project_root

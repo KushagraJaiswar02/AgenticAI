@@ -237,7 +237,11 @@ class ConversationState:
             target = self._target_after(tokens, {"to", "in", "from"})
             path = arguments.get("path")
             pronoun = any(token in {"it", "this", "that"} for token in lowered)
-            if pronoun:
+            if tool_call.name == "list_directory" and any(
+                f"{word} {noun}" in " ".join(lowered) for word in ("this", "that") for noun in ("folder", "directory")
+            ):
+                arguments["path"] = "this folder"
+            elif pronoun:
                 arguments["path"] = "it"
             elif not path and target:
                 arguments["path"] = target

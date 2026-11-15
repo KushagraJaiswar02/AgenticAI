@@ -187,6 +187,15 @@ class Orchestrator:
         pending_answer = self._continue_clarification(normalized, request_id)
         if pending_answer is not None:
             return self._record_response(normalized, pending_answer)
+        if self._tool_registry.get("youtube_play") and re.fullmatch(
+            r"(?:play\s+)?(?:the\s+)?(?:\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth)(?:\s+one)?[.!? ]*",
+            normalized, re.I,
+        ) and (normalized.casefold().startswith("play ") or "one" in normalized.casefold()):
+            choices = self._state.youtube.references.slots.get("youtube_discovery", [])
+            if choices:
+                return self._record_response(normalized, self._continue_discovery(normalized, request_id))
+            if not (self._state.youtube.current() and self._state.youtube.last_videos):
+                return self._record_response(normalized, "There is no video list to choose from.")
         query = discovery_query(normalized, self._state.youtube.discovery_topic)
         if query is not None and self._tool_registry.get('youtube_discover') is not None:
             if not query:
@@ -473,21 +482,24 @@ class Orchestrator:
                     if kind not in kinds:
                         data[kind] = []
             items = [item for key in ('videos', 'playlists', 'channels') for item in data.get(key, [])]
-            for index, item in enumerate(items, 1):
-                item['number'] = index
             self._state.youtube.discovery_topic = query
-            self._state.youtube.discovery_items = items
-            self._state.youtube.references.bind_collection('youtube_discovery', items)
-            if items:
-                candidates = [{'id': item['id'], 'label': item['title'], 'app': item['type']} for item in items]
-                self._state.pending_clarification = PendingClarification(prompt, 'discovery', 'youtube_discover', {},
-                    '__discovery', candidates, request_id, self._state.conversation_id)
-            else:
-                self._state.pending_clarification = None
+            self._bind_youtube_choices(items, prompt, request_id)
             answer = self._render_discovery(data)
         if record:
             self._state.record_turn(prompt, answer, tool_events=events)
         return answer
+
+    def _bind_youtube_choices(self, items, prompt, request_id):
+        for index, item in enumerate(items, 1):
+            item['number'] = index
+        self._state.youtube.discovery_items = items
+        self._state.youtube.references.bind_collection('youtube_discovery', items)
+        candidates = [{'id': item['id'], 'label': item['title'], 'app': item['type']} for item in items]
+        self._state.pending_clarification = (
+            PendingClarification(prompt, 'discovery', 'youtube_discover', {'query': prompt[:300]},
+                                 '__discovery', candidates, request_id, self._state.conversation_id)
+            if candidates else None
+        )
 
     def _label_discovery(self, items, request_id):
         instruction = ('Label each supplied item intro, deep dive, course, or other. Return only a JSON object mapping '
@@ -544,7 +556,7 @@ class Orchestrator:
             return 'YouTube returned no eligible learning resources for that query.'
         return '\n'.join(lines) + '\n\nChoose a number, for example: play 1 or tell me about number 1.'
 
-    def _continue_discovery(self, answer, pending, request_id):
+    def _continue_discovery(self, answer, request_id, *, query=None):
         choice = self._discovery_choice(answer, self._state.youtube.discovery_items)
         if choice is None:
             self._state.pending_clarification = None
@@ -561,7 +573,7 @@ class Orchestrator:
                 attrs['channel_name'] = item.get('channel')
             self._state.youtube.references.set_focus('youtube_' + kind, identifier, item.get('title') or identifier, attrs)
         if action == 'list' or (action == 'tell me about' and kind == 'playlist'):
-            name, arguments = 'youtube_discover', {'query': pending.original_request[:300], 'playlist_id': identifier}
+            name, arguments = 'youtube_discover', {'query': query or self._state.youtube.discovery_topic or 'playlist', 'playlist_id': identifier}
         elif action == 'tell me about' and kind == 'video' and self._tool_registry.get('youtube_inspect'):
             name, arguments = 'youtube_inspect', {'video': identifier}
         elif action == 'tell me about' and kind == 'video':
@@ -924,8 +936,11 @@ class Orchestrator:
         if time.time() - pending.created_at > self._state.clarification_timeout_seconds:
             self._state.pending_clarification = None
             return None
-        if re.fullmatch(r"(?:please )?(?:cancel(?: that| it| the request)?|forget (?:it|that|that request)|never ?mind)[.! ]*", answer, re.I):
+        if re.fullmatch(r"(?:please )?(?:cancel(?: that| it| the request)?(?:,\s*never ?mind)?|forget (?:it|that|that request)|never ?mind)[.! ]*", answer, re.I):
             self._state.pending_clarification = None
+            if pending.missing_slot == '__discovery':
+                self._state.youtube.discovery_items = []
+                self._state.youtube.references.clear('youtube_discovery')
             return "Cancelled the pending request."
         if pending.missing_slot == '__youtube_target':
             if re.match(r'^(?:(?:can|could|would) you\s+)?(?:play|open|pause|resume|stop|exit|quit|search|show|find|recommend|list|what|how|tell me|write|delete|move|like|dislike|unlike|comment|turn|set|calculate|remind|read|create)\b', answer, re.I):
@@ -976,7 +991,7 @@ class Orchestrator:
             self._state.pending_clarification = None
             return self._discover_resources(pending.original_request, query, request_id, record=False)
         if pending.missing_slot == '__discovery':
-            return self._continue_discovery(answer, pending, request_id)
+            return self._continue_discovery(answer, request_id, query=pending.original_request[:300])
         classification, candidate = resolve_clarification(answer, pending.candidates)
         if candidate is None:
             if classification == 'no_match' and not re.fullmatch(r"(?:the\s+)?(?:\d+|first|second|third|fourth|\w+\s+one)[.!? ]*", answer, re.I):
@@ -1030,7 +1045,15 @@ class Orchestrator:
 
         try:
             if request.query is not None:
-                return render_youtube_result(execute("youtube_search", {"query": request.query}))
+                result = execute("youtube_search", {"query": request.query})
+                if result.success:
+                    items = [
+                        {**video, 'id': video['video_id'], 'type': 'video',
+                         'channel': video.get('channel_name')}
+                        for video in (result.data or {}).get('videos', []) if video.get('video_id')
+                    ]
+                    self._bind_youtube_choices(items, request.prompt, request_id)
+                return render_youtube_result(result)
             if not request.videos:
                 if request.transcript_issues:
                     return "\n".join(issue.display() for issue in request.transcript_issues)

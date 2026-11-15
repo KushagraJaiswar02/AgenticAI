@@ -118,11 +118,15 @@ class FilesystemContext:
             for candidate in (self.last_selected_file, self.last_created_file, self.last_modified_file, self.last_read_file):
                 if candidate is not None and candidate.exists() and candidate.is_file():
                     return candidate
+        if kind == "directory":
+            for directory in self.recent_directories:
+                if directory.is_dir():
+                    return directory
         candidates = [item for item in self.recent_paths if item.exists()]
         if kind == "file":
             candidates = [item for item in candidates if item.is_file()]
         elif kind == "directory":
-            candidates = [item for item in candidates if item.is_dir()]
+            candidates = []
         if not candidates:
             raise MissingFilesystemReferenceError("Which filesystem object do you mean? I don't have a recent object in context.")
         if len(candidates) > 1:

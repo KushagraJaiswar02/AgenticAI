@@ -426,14 +426,14 @@ def test_swapped_enums_give_allowed_values_and_received_types():
     from app.tools import ToolRegistry
     state, service = setup()
     provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_play', {'kind': 'brave', 'open_in': 'playlist', 'ref': 2})), LLMResponse(text='Please clarify')])
-    Orchestrator(provider, ToolRegistry([PlayTool(service, state)])).process('play the second one')
+    Orchestrator(provider, ToolRegistry([PlayTool(service, state)])).process('play a video on YouTube')
     payload = provider.calls[1].tool_result
     assert 'video' in payload['error'] and 'playlist' in payload['error']
     assert 'app' in payload['error'] and 'brave' in payload['error']
     assert all(i['received_type'] == 'str' for i in payload['issues'])
     assert 'received type' in payload['error']
     provider = FakeLLMProvider([LLMResponse(tool_call=ToolCall('youtube_play', {'target': 'brave', 'destination': 'playlist', 'ref': 2})), LLMResponse(text='Please clarify')])
-    Orchestrator(provider, ToolRegistry([PlayTool(service, state)])).process('play the second one')
+    Orchestrator(provider, ToolRegistry([PlayTool(service, state)])).process('play a video on YouTube')
     message = provider.calls[1].tool_result['error']
     assert all(word in message for word in ('kind', 'open_in', 'video', 'playlist', 'app', 'brave'))
 
