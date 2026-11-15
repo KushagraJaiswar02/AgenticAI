@@ -12,8 +12,8 @@ from app.tools import Tool, ToolExecutionResult
 
 class Empty(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    target: Literal["auto", "app", "brave"] = Field(default="auto", description="Use app or brave only when the user explicitly chooses that target; otherwise use auto.")
-    reference: bool = Field(default=False, description="Resolve an explicit reference to the previously verified video.")
+    target: Literal["auto", "app", "brave"] = Field(default="auto", description="Use a named target only if explicitly requested.")
+    reference: bool = Field(default=False, description="Use the previously referenced video.")
 
 
 class SeekInput(Empty):
@@ -251,7 +251,7 @@ class MediaTool(Tool):
 
 class StatusTool(MediaTool):
     name = "youtube_status"
-    description = "Read YouTube media session status and position without fetching video details. Set target app or brave only when the user explicitly chose it; otherwise use auto."
+    description = 'Get YouTube playback status and position.'
     action = "status"
     def execute(self, arguments):
         focus = self.controller.state.references.focus.get('youtube_video')
@@ -260,22 +260,22 @@ class StatusTool(MediaTool):
         return super().execute(arguments)
 class PauseTool(MediaTool):
     name = "youtube_pause"
-    description = "Pause a YouTube session. Set target app or brave only when the user explicitly chose it; otherwise use auto and ask when multiple sessions match."
+    description = 'Pause the selected YouTube media session.'
     action = "pause"
 class ResumeTool(MediaTool):
     name = "youtube_resume"
-    description = "Resume a YouTube session. Set target app or brave only when the user explicitly chose it; otherwise use auto and ask when multiple sessions match."
+    description = 'Resume the selected YouTube media session.'
     action = "resume"
 class SeekTool(MediaTool):
     name = "youtube_seek"
-    description = "Seek a YouTube session using relative or absolute seconds. Set target app or brave only when the user explicitly chose it; otherwise use auto and ask when multiple sessions match."
+    description = 'Seek within the selected YouTube media session.'
     input_model = SeekInput
     action = "seek"
 
 
 class DetailsTool(MediaTool):
     name = "youtube_video_details"
-    description = "Use for any question about the playing video's views, likes, description, upload date or duration. Use YouTube API; never open a browser or web search for these details. Set target app or brave only when the user explicitly chose it; otherwise use auto and ask when multiple sessions match."
+    description = 'Get YouTube video metadata such as views, likes, or duration.'
     input_model = DetailsInput
     risk_level = RiskLevel.SAFE
     action = "details"

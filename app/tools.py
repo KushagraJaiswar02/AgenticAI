@@ -163,7 +163,7 @@ class ToolRegistry:
             schema = model.model_json_schema()
             def clean(value):
                 if isinstance(value, dict):
-                    return {key: clean(item) for key, item in value.items() if key != "title"}
+                    return {key: clean(item) for key, item in value.items() if key not in {"title", "default"}}
                 if isinstance(value, list):
                     return [clean(item) for item in value]
                 return value
@@ -444,7 +444,7 @@ class CalculatorTool(Tool):
     """Evaluate a deliberately restricted arithmetic expression."""
 
     name = "calculator"
-    description = "Evaluate a basic arithmetic expression safely."
+    description = "Evaluate an arithmetic expression."
     input_model = CalculatorInput
     risk_level = RiskLevel.SAFE
 
@@ -501,7 +501,7 @@ class SystemInfoTool(Tool):
     """Return non-sensitive local runtime information."""
 
     name = "system_info"
-    description = "Get basic non-sensitive operating system and runtime information."
+    description = "Get operating system and runtime information."
     input_model = EmptyInput
     risk_level = RiskLevel.SAFE
 

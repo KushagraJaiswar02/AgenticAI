@@ -444,7 +444,7 @@ def test_search_web_is_registered_with_described_parameters():
 
     assert definition.parameters["properties"]["query"]["description"]
     assert definition.parameters["properties"]["engine"]["description"]
-    assert "returns no result text" in definition.description.lower()
+    assert "get_page_content" in definition.description
     assert "get_page_content" in definition.description
 
 

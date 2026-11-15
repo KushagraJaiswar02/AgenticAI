@@ -12,10 +12,10 @@ OpenIn = Literal["app", "brave"]
 
 class ChannelInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    handle_or_name: str | None = Field(default=None, min_length=1, max_length=100, description="Channel name or @handle for a new lookup; omit when using channel_id or candidate_ref.")
-    channel_id: str | None = Field(default=None, pattern=r"^UC[A-Za-z0-9_-]{22}$", description="Exact channel ID, when known.")
-    candidate_ref: str | int | None = Field(default=None, description="One-based candidate number or ordinal from the last ambiguous channel result.")
-    open_in: OpenIn = Field(default="app", description="Use brave only if the user explicitly requests Brave or the browser; otherwise omit.")
+    handle_or_name: str | None = Field(default=None, min_length=1, max_length=100, description="Use for a new lookup instead of channel_id or candidate_ref.")
+    channel_id: str | None = Field(default=None, pattern=r"^UC[A-Za-z0-9_-]{22}$")
+    candidate_ref: str | int | None = Field(default=None, description="One-based selection from the last channel choices.")
+    open_in: OpenIn = Field(default="app", description="Use brave only if explicitly requested.")
     resolve_only: bool = Field(default=False, description="Resolve channel context without opening a window when another requested operation follows.")
 
 
@@ -23,7 +23,7 @@ class PlaylistInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     channel: str = "current"
     next_page: bool = False
-    query: str | None = Field(default=None, max_length=200, description="Words to match in playlist titles; use one call to find a playlist by name.")
+    query: str | None = Field(default=None, max_length=200, description="Words to match in playlist titles.")
 
 
 class CurrentInput(BaseModel):
@@ -51,7 +51,7 @@ class BaseYouTubeTool(Tool):
 
 class LatestTool(BaseYouTubeTool):
     name = "youtube_channel_latest_video"
-    description = "Get metadata for the current channel's latest upload, including Shorts. Use for latest video details, not its content or transcript. Example: their latest video -> no arguments."
+    description = "Get the current YouTube channel's latest upload metadata."
     input_model = CurrentInput
 
     def execute(self, arguments):
@@ -67,7 +67,7 @@ class LatestTool(BaseYouTubeTool):
 
 class PlaylistsTool(BaseYouTubeTool):
     name = "youtube_list_playlists"
-    description = "List the current channel playlists. To find a playlist by name, call once with query; do not page repeatedly. Use next_page only when the user asks for more matches. Do not play a playlist. Example: playlist for Mortuary Assistant -> query Mortuary Assistant."
+    description = 'List or find playlists on the current YouTube channel.'
     input_model = PlaylistInput
 
     def execute(self, arguments):
@@ -97,9 +97,9 @@ class PlaylistsTool(BaseYouTubeTool):
 
 class PlayInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["video", "playlist"] = Field(description="Whether the requested item is a video or a playlist.")
-    ref: str | int = Field(description="Video or playlist ID, latest, or a one-based listing number.")
-    open_in: OpenIn = Field(default="app", description="Use brave only if the user explicitly requests Brave or the browser; otherwise omit.")
+    kind: Literal["video", "playlist"]
+    ref: str | int = Field(description="Title, ID, latest, or a one-based listing number.")
+    open_in: OpenIn = Field(default="app", description="Use brave only if explicitly requested.")
 
 
 def _open(url, open_in, *, tool_name, video=False, installed=False):
@@ -119,7 +119,7 @@ def _open(url, open_in, *, tool_name, video=False, installed=False):
 
 class OpenChannelTool(BaseYouTubeTool):
     name = "youtube_open_channel"
-    description = "Open a YouTube channel: provide exactly one of handle_or_name, channel_id, or candidate_ref. After an ambiguous channel result, ask which candidate and call youtube_open_channel again with candidate_ref (e.g. 1 or second one), never youtube_play. Set open_in to brave only if the user explicitly requests Brave or the browser; otherwise omit open_in. Do not use web search. Example: open xyz channel -> handle_or_name xyz."
+    description = 'Open a YouTube channel by name, ID, or selected candidate.'
     input_model = ChannelInput
     risk_level = RiskLevel.LOW
 
@@ -162,7 +162,7 @@ class OpenChannelTool(BaseYouTubeTool):
 
 class PlayTool(BaseYouTubeTool):
     name = "youtube_play"
-    description = "Open a video or playlist using kind=video or kind=playlist and ref (video title/search terms, ID, latest, or a one-based listing position). For a named song or video, pass its title as ref; the tool searches YouTube. Set open_in to brave only if the user explicitly asks for Brave or the browser; otherwise omit open_in. Ask if ambiguous; do not promise playback control. Example: play the second playlist -> kind playlist, ref 2."
+    description = 'Play a YouTube video or playlist by reference or title.'
     input_model = PlayInput
     risk_level = RiskLevel.LOW
 

@@ -44,7 +44,7 @@ def _walk_files(root: Path, boundary: FilesystemBoundary):
 
 
 class PathInput(BaseModel):
-    path: str = Field(description="Absolute or workspace-relative path to the target. Use the parameter name 'path' exactly.")
+    path: str = Field(description="Absolute or current-directory-relative path.")
 
 
 class ListDirectoryInput(PathInput):
@@ -52,10 +52,10 @@ class ListDirectoryInput(PathInput):
 
 
 class CreateFileInput(BaseModel):
-    name: str | None = Field(default=None, description="The file name to create, without the workspace or project directory.")
-    location: str | None = Field(default=None, description="Semantic location such as workspace, project, current directory, or a previously referenced directory.")
-    content: str | None = Field(default=None, description="Optional text content for the new file.")
-    path: str | None = Field(default=None, description="An existing path-compatible form; it is still resolved and security-checked by JARVIS.")
+    name: str | None = Field(default=None, description="File name without its parent path.")
+    location: str | None = Field(default=None, description="Parent directory or workspace reference.")
+    content: str | None = Field(default=None)
+    path: str | None = Field(default=None, description="Full target path as an alternative to name and location.")
 
     @model_validator(mode="after")
     def require_target(self) -> "CreateFileInput":
@@ -65,9 +65,9 @@ class CreateFileInput(BaseModel):
 
 
 class CreateDirectoryInput(BaseModel):
-    name: str | None = Field(default=None, description="The directory name to create, without the workspace or project directory.")
-    location: str | None = Field(default=None, description="Semantic parent location such as workspace, project, current directory, or a previously referenced directory.")
-    path: str | None = Field(default=None, description="An existing path-compatible form; it is still resolved and security-checked by JARVIS.")
+    name: str | None = Field(default=None, description="Directory name without its parent path.")
+    location: str | None = Field(default=None, description="Parent directory or workspace reference.")
+    path: str | None = Field(default=None, description="Full target path as an alternative to name and location.")
 
     @model_validator(mode="after")
     def require_target(self) -> "CreateDirectoryInput":
@@ -77,13 +77,13 @@ class CreateDirectoryInput(BaseModel):
 
 
 class SearchInput(BaseModel):
-    root: str | None = Field(default=None, description="Absolute or workspace-relative directory to search.")
-    pattern: str = Field(description="File-name pattern to search for.")
+    root: str | None = Field(default=None, description="Directory in which to start searching.")
+    pattern: str
 
 
 class ChangeDirectoryInput(BaseModel):
-    location: str | None = Field(default=None, description="Directory to make the conversational working directory.")
-    path: str | None = Field(default=None, description="Compatibility path for the directory.")
+    location: str | None = Field(default=None, description="Named directory or workspace reference.")
+    path: str | None = Field(default=None, description="Directory path as an alternative to location.")
 
     @model_validator(mode="after")
     def require_target(self) -> "ChangeDirectoryInput":
@@ -93,12 +93,12 @@ class ChangeDirectoryInput(BaseModel):
 
 
 class FilePairInput(BaseModel):
-    source: str = Field(description="Absolute or workspace-relative source file path.")
-    destination: str = Field(description="Absolute or workspace-relative destination file path.")
+    source: str
+    destination: str
 
 
 class WriteInput(PathInput):
-    content: str = Field(description="Text content to write to the target file.")
+    content: str
 
 
 class FilesystemTool(Tool):
@@ -150,7 +150,7 @@ class FilesystemTool(Tool):
 
 class ChangeDirectoryTool(FilesystemTool):
     name = "change_directory"
-    description = "Change the conversational working directory inside the configured workspace."
+    description = 'Change the working directory for subsequent filesystem requests.'
     input_model = ChangeDirectoryInput
     risk_level = RiskLevel.LOW
 
@@ -173,7 +173,7 @@ class ChangeDirectoryTool(FilesystemTool):
 
 class ListDirectoryTool(FilesystemTool):
     name = "list_directory"
-    description = "List entries in an existing directory. Provide the directory path in the 'path' field."
+    description = 'List entries in a directory, defaulting to the current directory.'
     input_model = ListDirectoryInput
     risk_level = RiskLevel.SAFE
 
@@ -187,7 +187,7 @@ class ListDirectoryTool(FilesystemTool):
 
 class SearchFilesTool(FilesystemTool):
     name = "search_files"
-    description = "Search file names under an allowed directory without recursive deletion or execution."
+    description = 'Find files by name pattern under a directory.'
     input_model = SearchInput
     risk_level = RiskLevel.SAFE
 
@@ -209,7 +209,7 @@ class SearchFilesTool(FilesystemTool):
 
 class ReadFileTool(FilesystemTool):
     name = "read_file"
-    description = "Read text from an existing file. Provide the file path in the 'path' field."
+    description = 'Read text from a file.'
     input_model = PathInput
     risk_level = RiskLevel.SAFE
 
@@ -277,7 +277,7 @@ class ReadFileTool(FilesystemTool):
 
 class CreateDirectoryTool(FilesystemTool):
     name = "create_directory"
-    description = "Create one directory using a semantic name and location, or a compatibility path."
+    description = 'Create a single directory.'
     input_model = CreateDirectoryInput
     risk_level = RiskLevel.LOW
 
@@ -290,7 +290,7 @@ class CreateDirectoryTool(FilesystemTool):
 
 class CreateFileTool(FilesystemTool):
     name = "create_file"
-    description = "Create a file using name, semantic location, and optional content; do not construct an absolute path."
+    description = 'Create a file, optionally with text.'
     input_model = CreateFileInput
     risk_level = RiskLevel.LOW
 
@@ -313,7 +313,7 @@ class CreateFileTool(FilesystemTool):
 
 class WriteFileTool(FilesystemTool):
     name = "write_file"
-    description = "Overwrite or create a bounded text file inside an allowed root."
+    description = 'Write text to a new or existing file.'
     input_model = WriteInput
     risk_level = RiskLevel.CONFIRM
 
@@ -338,7 +338,7 @@ class WriteFileTool(FilesystemTool):
 
 class CopyFileTool(FilesystemTool):
     name = "copy_file"
-    description = "Copy one file to another path inside an allowed root."
+    description = 'Copy a file to a new path.'
     input_model = FilePairInput
     risk_level = RiskLevel.LOW
 
@@ -356,7 +356,7 @@ class CopyFileTool(FilesystemTool):
 
 class MoveFileTool(FilesystemTool):
     name = "move_file"
-    description = "Move one file inside an allowed root."
+    description = 'Move a file to a new path.'
     input_model = FilePairInput
     risk_level = RiskLevel.CONFIRM
 
@@ -380,12 +380,12 @@ class MoveFileTool(FilesystemTool):
 
 class RenameFileTool(MoveFileTool):
     name = "rename_file"
-    description = "Rename one file inside an allowed root."
+    description = 'Rename a file.'
 
 
 class DeleteFileTool(FilesystemTool):
     name = "delete_file"
-    description = "Delete one file inside an allowed root; directories are never recursively deleted."
+    description = 'Delete a single file.'
     input_model = PathInput
     risk_level = RiskLevel.CONFIRM
 

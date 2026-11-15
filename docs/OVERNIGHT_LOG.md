@@ -1,5 +1,13 @@
 # Overnight tasks
 
+**Done:** Tasks 3, 4, 5, 6, 7, and 8 (Phase A), each in its own commit. **Blocked:** none. **Skipped:** live checks and live model selection by instruction; Phase B was out of scope.
+
+**Decision waiting:** Browser result pages, Task 7 options (a), (b), or (c). No authorization policy changed.
+
+**Found, not fixed:** The GTA run's underlying media-capture exception was not recorded, so the historical warning cannot establish the cause of that run by itself. Audit logging has no fixed sink filename, so an externally redirected stream named like an ordinary file cannot be recognized by the filename deny-list. The known origin-grant issue remains out of scope.
+
+**Live handoff:** See [LIVE_TEST_SCRIPT.md](LIVE_TEST_SCRIPT.md). Nothing was verified live during this run.
+
 Branch: `overnight/tasks-3-to-7`. Baseline `ecd18fc` records the existing work through Task 2a, which was uncommitted at the start of this run. Baseline suite: 886 passed, 74 skipped. Task 2a is unit-tested, not run live.
 
 ## Task 3
@@ -14,6 +22,7 @@ Discovery numbers its results, binds a typed collection in the reference store, 
 ## Task 4
 
 - Status: done. Confirmed that free-form playback selected the first candidate without checking relevance. The request now uses isolated discovery labeling with the original wording. A missing or negative match offers the closest candidate for an explicit yes. Confirmed playback now says Launched and playing.
+- This necessarily changes the inputs and displayed line in Task 2a's playback path. The separate tool-free remainder check still follows a completed model-selected playback.
 - System design playlists: the mixed query appends tutorial. Playlist eligibility requires a valid playlist ID and integer itemCount; the orchestrator also removes non-playlists for playlist-only requests. The labeler runs after eligibility and only decorates items, so it cannot cause the empty list. Without the original API payload, no playlist returned versus missing/malformed enrichment remains unverified. Thresholds are unchanged. Empty and filtered-empty results are not reused.
 - Files: app/orchestrator.py, app/youtube/discover.py, app/youtube/tools.py, app/youtube_api.py, tests/test_youtube_conversation.py, tests/test_overnight_relevance.py.
 - Tests: fake relevance match and no-match with explicit approval, search query and labels, empty response and all-filtered response. The song test now expects isolated relevance and remainder calls, with no second tool-enabled call.
@@ -43,3 +52,14 @@ Discovery numbers its results, binds a typed collection in the reference store, 
 - Files: app/orchestrator.py, tests/test_overnight_browser_scope.py, tests/test_browser_end_to_end.py.
 - Tests: denied navigation and web search report action and host only and do not execute.
 - Suite: 910 passed, 74 skipped. Unit-tested, not run live (controlled Brave and real search pages).
+
+## Task 8 — Phase A
+
+- Before editing: every Ollama request uses the same num_ctx from OLLAMA_CONTEXT_WINDOW (default 4096), including general llama3.2:3b, coding qwen3:4b, tool qwen3:4b by default, vision gemma3:4b, and text fallback. Actual overrides were not read.
+- The repository does not document the Gemini or Groq per-minute token limits for the active tiers. Look up the effective model and project's tier in the Gemini quota dashboard and the effective Groq model and organization's limits dashboard, including input/output TPM accounting and any per-model sharing.
+- Offline baseline before Phase A: 32 schemas, 4,702 estimated tokens (the original Step 0 baseline was 4,718 before the list_directory schema changed). Fixed short examples: chat-only 4,795; single-tool follow-up 4,822; filesystem plus browser follow-up 4,884 estimated prompt tokens.
+- Status: done. Shortened tool and parameter descriptions and removed model-facing defaults. Runtime schemas retain their constraints, enums and actual defaults. The entire catalog still travels with ordinary requests.
+- After Phase A: 32 schemas, 3,021 estimated tokens, a reduction of 1,681 (35.8%). Same examples: chat-only 3,114; single-tool follow-up 3,141; filesystem plus browser follow-up 3,203. These are controlled prompt estimates, not provider-reported totals or a live distribution.
+- Files: app/browser_tools.py, app/filesystem_tools.py, app/tools.py, app/youtube/media_tools.py, app/youtube/tools.py, app/youtube_tools.py, tests/test_browser.py, tests/test_overnight_prompt_catalog.py, and the live handoff.
+- Tests: all eight supplied prompts with scripted selections and a test separating schema defaults from runtime defaults. The browser description test checks that search still points to get_page_content for reading results.
+- Suite: 919 passed, 74 skipped. Unit-tested, not run live. Model tool selection not verified.

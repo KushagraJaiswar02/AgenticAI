@@ -36,7 +36,7 @@ def _api_failure(error: YouTubeError) -> ToolExecutionResult:
 
 class YouTubeSearchTool(Tool):
     name = "youtube_search"
-    description = "Search official YouTube video results by query. Example: search YouTube for Python tutorials -> query Python tutorials."
+    description = 'Search YouTube for videos.'
     input_model = YouTubeSearchInput
 
     def __init__(self, api: YouTubeAPI):
@@ -51,7 +51,7 @@ class YouTubeSearchTool(Tool):
 
 class YouTubeInspectTool(Tool):
     name = "youtube_inspect"
-    description = "Inspect official YouTube metadata for one video ID or supported URL. Example: inspect this YouTube video -> provide its ID or URL."
+    description = 'Get YouTube metadata for an identified video.'
     input_model = YouTubeInspectInput
 
     def __init__(self, api: YouTubeAPI):
