@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import time
 import uuid
@@ -234,10 +235,18 @@ class ConversationState:
             elif arguments.get("path") == arguments.get("content"):
                 arguments["path"] = "it"
         elif tool_call.name in {"read_file", "delete_file", "list_directory"}:
-            target_tokens = tokens[lowered.index("read") + 1:] if tool_call.name == "read_file" and "read" in lowered else tokens
+            target_tokens = tokens
+            if tool_call.name == "read_file":
+                target_tokens = tokens[lowered.index("read") + 1:] if "read" in lowered else []
             target = self._target_after(target_tokens, {"to", "in", "from"})
             path = arguments.get("path")
-            pronoun = any(token in {"it", "this", "that"} for token in lowered)
+            pronoun = any(
+                token == "it" or (
+                    token in {"this", "that"}
+                    and (index == len(lowered) - 1 or lowered[index + 1] in {"file", "folder", "directory"})
+                )
+                for index, token in enumerate(lowered)
+            )
             if tool_call.name == "list_directory" and any(
                 f"{word} {noun}" in " ".join(lowered) for word in ("this", "that") for noun in ("folder", "directory")
             ):
@@ -254,6 +263,7 @@ class ConversationState:
         elif tool_call.name == "search_files":
             explicit_location = self._target_after(tokens, {"in", "inside", "under", "at"})
             if explicit_location:
+                explicit_location = re.sub(r"^(?P<location>(?:my |the |current )?workspace)\s+(?:that|which)\b.*", r"\g<location>", explicit_location, flags=re.I)
                 arguments["root"] = explicit_location
             elif self.filesystem_context is not None:
                 arguments["root"] = str(self.filesystem_context.search_root())

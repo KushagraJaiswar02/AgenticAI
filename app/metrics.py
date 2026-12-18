@@ -19,6 +19,7 @@ from app.provider_failures import classify_failure
 ROOT = Path(__file__).resolve().parents[1]
 metrics_path = ROOT / 'logs' / 'jarvis_metrics.jsonl'
 LARGE_REQUEST_TOKEN_THRESHOLD = 20000
+MAX_LOG_BYTES = 8 * 1024 * 1024
 metrics_errors = 0
 _windows = {}
 task = contextvars.ContextVar('metrics_task', default=None)
@@ -69,6 +70,8 @@ def write(record, *, debug=False):
         record = {**record, 'run_label': os.environ.get('JARVIS_METRICS_LABEL', 'live')}
         with _lock:
             path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and path.stat().st_size >= MAX_LOG_BYTES:
+                path.replace(path.with_suffix(path.suffix + '.1'))
             with path.open('a', encoding='utf-8') as output:
                 output.write(json.dumps(record, ensure_ascii=True, default=str) + '\n')
     except Exception:
@@ -288,7 +291,7 @@ def _invoke(provider, model, payload, operation, *, max_retries=None, thinking_c
             cap_blocked = True
             raise
         failure = classify_failure(provider, model, exc)
-        record.update(status={'daily_quota': 'quota_exhausted', 'rate_limit': 'rate_limited', 'timeout': 'timeout'}.get(failure.category, 'error'), http_status=failure.status, error_type=type(exc).__name__, error_message=redact(exc) if failure.status == 429 else redact(exc)[:300])
+        record.update(status={'daily_quota': 'quota_exhausted', 'rate_limit': 'rate_limited', 'timeout': 'timeout'}.get(failure.category, 'error'), http_status=failure.status, error_type=type(exc).__name__, failure_category=failure.category)
         if failure.status == 429:
             quota_event(record, exc)
         raise
@@ -382,21 +385,9 @@ def quota_event(record, error, response=None):
             except Exception:
                 body = None
         headers = getattr(response, 'headers', {}) or {}
-        fields = {}
-        def collect(value):
-            if isinstance(value, dict):
-                for key, item in value.items():
-                    compact = key.replace('_', '').replace('-', '').lower()
-                    if compact in {'quotametric', 'quotaid', 'retryafter'}:
-                        fields.setdefault(compact, redact(item))
-                    collect(item)
-            elif isinstance(value, list):
-                for item in value:
-                    collect(item)
-        collect(body)
         text = (json.dumps(body, default=str) if body is not None else '') + ' ' + str(error or '')
         source = classify_limit_source(text)
-        write(dict(type='quota_event', limit_source=source, ts=now(), task_id=record['task_id'], call_id=record['call_id'], provider=record['provider'], purpose=record['purpose'], calls_so_far_in_task=record['calls_so_far_in_task'], calls_in_last_60s=record['calls_in_last_60s'], tokens_in_last_60s=record['tokens_in_last_60s'], daily_calls_so_far=daily, retry_after=headers.get('retry-after') or fields.get('retryafter'), quota_metric=fields.get('quotametric'), quota_id=fields.get('quotaid'), quota_details=redact(json.dumps(body, default=str)) if body is not None else None, error_message=redact(error) if error else None))
+        write(dict(type='quota_event', limit_source=source, ts=now(), task_id=record['task_id'], call_id=record['call_id'], provider=record['provider'], purpose=record['purpose'], calls_so_far_in_task=record['calls_so_far_in_task'], calls_in_last_60s=record['calls_in_last_60s'], tokens_in_last_60s=record['tokens_in_last_60s'], daily_calls_so_far=daily, retry_after=headers.get('retry-after') if str(headers.get('retry-after', '')).isdigit() else None))
     except Exception:
         count_error()
 

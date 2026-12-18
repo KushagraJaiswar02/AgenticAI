@@ -123,7 +123,7 @@ class PlaywrightBrowserBackend:
                     continue
 
     def navigate(self, url: str) -> tuple[str, str | None]:
-        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+        from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 
         self.last_navigation_http_status = None
         validate_browser_url(url)
@@ -132,27 +132,46 @@ class PlaywrightBrowserBackend:
         guard = self._navigation
         if guard is None:
             raise NavigationDenied("Browser navigation authorization is unavailable")
-        guard.begin(url, active_research.get())
-        succeeded = False
-        try:
-            response = self._page.goto(
-                url, wait_until="domcontentloaded",
-                **({"timeout": research_timeout(30) * 1000} if active_research.get() else {}),
-            )
-            self.last_navigation_http_status = response.status if response is not None else None
-            succeeded = True
-        except Exception as exc:
-            if guard.failure is not None:
-                raise guard.failure from exc
-            if isinstance(exc, PlaywrightTimeoutError):
-                guard.stop_loading()
-                raise BrowserNavigationTimeout() from exc
-            raise
-        except BaseException:
-            self.close()
-            raise
-        finally:
-            guard.end(succeeded=succeeded)
+        for attempt in range(2):
+            guard.begin(url, active_research.get())
+            succeeded = False
+            try:
+                response = self._page.goto(
+                    url, wait_until="domcontentloaded",
+                    **({"timeout": research_timeout(30) * 1000} if active_research.get() else {}),
+                )
+                self.last_navigation_http_status = response.status if response is not None else None
+                succeeded = True
+                break
+            except Exception as exc:
+                if guard.failure is not None:
+                    failure = guard.failure
+                    if isinstance(failure, NavigationDenied) and "ERR_BLOCKED_BY_CLIENT" in str(exc):
+                        # A late internal error-page commit can interrupt the next
+                        # explicit navigation. Revoke the grant before it settles.
+                        guard.end(succeeded=False)
+                        try:
+                            self._page.wait_for_url(
+                                "chrome-error://chromewebdata/", wait_until="commit",
+                                timeout=research_timeout(0.2) * 1000,
+                            )
+                        except (PlaywrightError, ResearchLimitReached):
+                            pass
+                    raise failure from exc
+                if (
+                    attempt == 0 and guard.initial_request_pending and isinstance(exc, PlaywrightError)
+                    and 'interrupted by another navigation to "chrome-error://chromewebdata/"' in str(exc)
+                ):
+                    continue
+                if isinstance(exc, PlaywrightTimeoutError):
+                    guard.stop_loading()
+                    raise BrowserNavigationTimeout() from exc
+                raise
+            except BaseException:
+                self.close()
+                raise
+            finally:
+                guard.end(succeeded=succeeded)
         if response is not None and response.status >= 400:
             raise BrowserHTTPError(response.status, getattr(response, "url", None))
         return self.current_url(), self.current_title()
@@ -325,7 +344,7 @@ class BrowserContext:
     def discover_search_sources(self, engine: str, expected_url: str) -> list[dict[str, str]]:
         """Read result anchors only while the controlled page is on the requested search endpoint."""
         expected = urlsplit(expected_url)
-        selector = 'a[data-testid="result-title-a"],a.result__a' if engine == "duckduckgo" else "a:has(h3)"
+        selector = 'a[data-testid="result-title-a"],a.result__a' if engine.startswith("duckduckgo") else "a:has(h3)"
         try:
             snapshot = self._backend.read_page(1, 500, discover_links=True, search_selector=selector)
             actual = urlsplit(snapshot["url"])
@@ -378,8 +397,20 @@ class BrowserContext:
             truncated = bool(snapshot["truncated"]) or len(content) > max_chars
             metadata = {}
             if topics:
+                canonical_url = snapshot.get("canonicalUrl")
+                if canonical_url:
+                    try:
+                        validate_browser_url(canonical_url)
+                        canonical = urlsplit(canonical_url)
+                        current = urlsplit(raw_url)
+                        if (canonical.scheme, canonical.netloc) == (current.scheme, current.netloc):
+                            metadata["canonical_url"] = safe_browser_url(canonical_url)
+                    except (BlockedBrowserDestination, InvalidBrowserURL):
+                        pass
                 sections = snapshot.get("sections", [])
-                content, matches, missing, clipped = select_page_sections(sections, topics, max_chars)
+                content, matches, missing, clipped = select_page_sections(
+                    sections, topics, max_chars, evidence_window=active_research.get() is not None,
+                )
                 scan_truncated = bool(snapshot.get("scanTruncated"))
                 truncated = clipped or scan_truncated
                 metadata.update(matches=matches, unmatched_topics=missing, scan_truncated=scan_truncated)

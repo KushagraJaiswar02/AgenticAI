@@ -5,7 +5,6 @@ from __future__ import annotations
 import shutil
 import fnmatch
 import os
-import time
 from datetime import datetime, timezone
 from os.path import normcase
 from pathlib import Path
@@ -13,34 +12,31 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.filesystem_security import FilesystemBoundary, FilesystemBoundaryError, require_unprotected_file
+from app.filesystem_security import FilesystemBoundary, FilesystemBoundaryError, ProtectedFileError, TraversalLimit
 from app.filesystem_context import FilesystemContext
 from app.path_resolver import PathResolver
 from app.tools import Tool, ToolArgumentError, ToolExecutionError, ToolExecutionResult
 from app.policy import RiskLevel
 
-SEARCH_EXCLUDED_DIRS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build", ".next", ".cache"})
 SEARCH_TIMEOUT_SECONDS = 10.0
+MAX_FILE_BYTES = 1_000_000
+MAX_LIST_ENTRIES = 1000
+
+
+class WorkspaceTraversalLimit(ToolExecutionError):
+    """A bounded search stopped before it inspected all entries."""
 
 
 def _walk_files(root: Path, boundary: FilesystemBoundary):
     """Yield authorized regular files and fail closed if traversal is incomplete."""
-    deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
-    def onerror(error):
-        raise ToolExecutionError(f"Workspace search could not complete: {error.strerror or 'filesystem error'}")
-    for directory, dirs, names in os.walk(root, followlinks=False, onerror=onerror):
-        if time.monotonic() >= deadline:
-            raise ToolExecutionError("Workspace search exceeded the 10-second limit; no file was selected")
-        dirs[:] = [name for name in dirs if name.casefold() not in SEARCH_EXCLUDED_DIRS and not (Path(directory) / name).is_symlink()]
-        for name in names:
-            if time.monotonic() >= deadline:
-                raise ToolExecutionError("Workspace search exceeded the 10-second limit; no file was selected")
-            try:
-                candidate = boundary.resolve(Path(directory) / name, must_exist=True)
-                if candidate.is_file():
-                    yield candidate
-            except (FilesystemBoundaryError, OSError):
-                continue
+    try:
+        for path, is_directory in boundary.walk(root, seconds=SEARCH_TIMEOUT_SECONDS):
+            if not is_directory:
+                yield path
+    except TraversalLimit as exc:
+        raise WorkspaceTraversalLimit(str(exc)) from exc
+    except OSError as exc:
+        raise ToolExecutionError("Workspace search could not complete because of a filesystem error") from exc
 
 
 class PathInput(BaseModel):
@@ -111,11 +107,10 @@ class FilesystemTool(Tool):
 
     def _path(self, value: str, *, exists: bool = False) -> Path:
         target = self.resolver.resolve(value)
-        resolved = self.boundary.resolve(target, must_exist=exists)
-        if self.name in {"read_file", "write_file"}:
-            require_unprotected_file(target)
-            require_unprotected_file(resolved)
-        return resolved
+        if self.name in {"create_file", "create_directory", "write_file", "delete_file", "copy_file", "move_file", "rename_file"}:
+            if target.is_symlink() or target.is_junction():
+                raise ProtectedFileError("Filesystem mutations cannot target a link.")
+        return self.boundary.resolve_tool_path(target, must_exist=exists)
 
     def replay_arguments(self, arguments: BaseModel) -> dict[str, Any]:
         action = super().replay_arguments(arguments)
@@ -182,7 +177,22 @@ class ListDirectoryTool(FilesystemTool):
         if not path.is_dir():
             raise ToolArgumentError("Path is not a directory")
         self.context.remember_directory(path)
-        return ToolExecutionResult(True, {"path": str(path), "entries": sorted(item.name for item in path.iterdir())})
+        entries = []
+        truncated = False
+        with os.scandir(path) as listing:
+            for index, entry in enumerate(listing):
+                if index >= MAX_LIST_ENTRIES:
+                    truncated = True
+                    break
+                try:
+                    self.boundary.resolve_tool_path(Path(entry.path))
+                except (FilesystemBoundaryError, ProtectedFileError, OSError):
+                    continue
+                entries.append(entry.name)
+        data = {"path": str(path), "entries": sorted(entries)}
+        if truncated:
+            data.update(status="partial", truncated=True)
+        return ToolExecutionResult(True, data)
 
 
 class SearchFilesTool(FilesystemTool):
@@ -199,12 +209,22 @@ class SearchFilesTool(FilesystemTool):
         pattern = arguments.pattern if isinstance(arguments, SearchInput) else arguments["pattern"]
         if not root.is_dir() or not pattern or len(pattern) > 200:
             raise ToolArgumentError("Search requires a directory and a bounded pattern")
-        matches = [
-            {"name": item.name, "path": str(item), "is_file": True}
-            for item in _walk_files(root, self.boundary) if fnmatch.fnmatch(item.name, pattern)
-        ]
+        matches = []
+        truncated = False
+        try:
+            for item in _walk_files(root, self.boundary):
+                if fnmatch.fnmatch(item.name, pattern):
+                    if len(matches) >= MAX_LIST_ENTRIES:
+                        truncated = True
+                        break
+                    matches.append({"name": item.name, "path": str(item), "is_file": True})
+        except WorkspaceTraversalLimit:
+            truncated = True
         self.context.remember_directory(root)
-        return ToolExecutionResult(True, {"root": str(root), "matches": matches[:1000]})
+        data = {"root": str(root), "matches": matches}
+        if truncated:
+            data.update(status="partial", truncated=True)
+        return ToolExecutionResult(True, data)
 
 
 class ReadFileTool(FilesystemTool):
@@ -266,11 +286,16 @@ class ReadFileTool(FilesystemTool):
             path = self._path(str(matches[0]), exists=True)
             if run_dependency is not None:
                 return run_dependency('read_file', {'path': str(path)})
-        if not path.is_file() or path.stat().st_size > 1_000_000:
+        if not path.is_file():
             raise ToolArgumentError("Only files up to 1 MB can be read")
         try:
+            with path.open("rb") as source:
+                contents = source.read(MAX_FILE_BYTES + 1)
+            if len(contents) > MAX_FILE_BYTES:
+                raise ToolArgumentError("Only files up to 1 MB can be read")
+            text = contents.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
             self.context.remember_file(path, read=True)
-            return ToolExecutionResult(True, {"path": str(path), "content": path.read_text(encoding="utf-8")})
+            return ToolExecutionResult(True, {"path": str(path), "content": text})
         except (OSError, UnicodeDecodeError) as exc:
             raise ToolExecutionError("Unable to read the requested text file") from exc
 
@@ -290,25 +315,33 @@ class CreateDirectoryTool(FilesystemTool):
 
 class CreateFileTool(FilesystemTool):
     name = "create_file"
-    description = 'Create a file, optionally with text.'
+    description = 'Create a new file, optionally with text. Fails if it already exists.'
     input_model = CreateFileInput
     risk_level = RiskLevel.LOW
 
     def execute(self, arguments: CreateFileInput | dict[str, Any]) -> ToolExecutionResult:
         path = self._path(arguments.path if isinstance(arguments, CreateFileInput) else arguments["path"])
         content = arguments.content if isinstance(arguments, CreateFileInput) else arguments.get("content")
+        expected = (content or "").encode("utf-8")
+        if len(expected) > MAX_FILE_BYTES:
+            raise ToolArgumentError("Files are limited to 1 MB")
         try:
-            if content is None:
-                path.touch(exist_ok=False)
-            else:
-                path.write_text(content, encoding="utf-8", newline="")
-        except OSError as exc:
-            return ToolExecutionResult(False, data=None, error=f"Unable to create file '{path}': {exc}")
-        if not path.exists() or not path.is_file():
-            return ToolExecutionResult(False, data=None, error=f"File creation could not be verified at '{path}'")
+            with path.open("xb") as destination:
+                destination.write(expected)
+        except FileExistsError:
+            return ToolExecutionResult(False, error="The file already exists. Use write_file with approval to replace it.")
+        except OSError:
+            return ToolExecutionResult(False, error="Unable to create the requested file. Check the destination before retrying.")
+        try:
+            with path.open("rb") as saved:
+                verified = saved.read(MAX_FILE_BYTES + 1) == expected
+        except OSError:
+            verified = False
+        if not verified:
+            return ToolExecutionResult(False, error="The file was opened for creation, but its saved contents could not be verified.")
         self.context.remember_file(path, created=True)
         return ToolExecutionResult(True, {"path": str(path), "status": "created", "created": True, "verified": True,
-                                          "bytes_written": path.stat().st_size})
+                                          "bytes_written": len(expected)})
 
 
 class WriteFileTool(FilesystemTool):
@@ -324,12 +357,16 @@ class WriteFileTool(FilesystemTool):
 
     def confirmation_prompt(self, arguments: dict[str, Any]) -> str:
         action = "overwrite" if Path(arguments["path"]).exists() else "write to"
-        return f"This will {action}:\n    {arguments['path']}\n\nContent:\n    {arguments['content']}\n\nProceed? [y/N]"
+        content = arguments["content"]
+        preview = content[:500]
+        if len(content) > len(preview):
+            preview += "\n[Preview truncated]"
+        return f"This will {action}:\n    {arguments['path']}\n\nContent:\n    {preview}\n\nProceed? [y/N]"
 
     def execute(self, arguments: WriteInput | dict[str, Any]) -> ToolExecutionResult:
         path = self._path(arguments.path if isinstance(arguments, WriteInput) else arguments["path"])
         content = arguments.content if isinstance(arguments, WriteInput) else arguments["content"]
-        if len(content.encode("utf-8")) > 1_000_000:
+        if len(content.encode("utf-8")) > MAX_FILE_BYTES:
             raise ToolArgumentError("Files are limited to 1 MB")
         path.write_text(content, encoding="utf-8")
         self.context.remember_file(path, modified=True)
@@ -387,19 +424,21 @@ class DeleteFileTool(FilesystemTool):
     name = "delete_file"
     description = 'Delete a single file.'
     input_model = PathInput
-    risk_level = RiskLevel.CONFIRM
+    risk_level = RiskLevel.HIGH
 
     def preflight(self, arguments: dict[str, Any]) -> None:
         self._path(arguments["path"], exists=True)
 
     def confirmation_prompt(self, arguments: dict[str, Any]) -> str:
-        return f"This will permanently delete:\n    {arguments['path']}\n\nProceed? [y/N]"
+        return f"This will permanently delete:\n    {arguments['path']}\n\nType CONFIRM DELETE"
 
     def execute(self, arguments: PathInput | dict[str, Any]) -> ToolExecutionResult:
         path = self._path(arguments.path if isinstance(arguments, PathInput) else arguments["path"], exists=True)
         if not path.is_file():
             raise ToolArgumentError("delete_file only accepts a regular file")
         path.unlink()
+        if path.exists():
+            return ToolExecutionResult(False, error="Deletion could not be verified.")
         self.context.forget_file(path)
         return ToolExecutionResult(True, {"path": str(path), "status": "deleted"})
 

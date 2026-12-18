@@ -60,6 +60,7 @@ class BrowserNavigation:
         self.available = True
         self._origin: tuple[str, str, int] | None = None
         self._budget: ResearchBudget | None = None
+        self._search_navigation = False
         self._request: BrowserRequest | None = None
         self._remaining = 0
         self._pending_path: bytes | None = None
@@ -93,6 +94,7 @@ class BrowserNavigation:
             raise NavigationDenied("Browser navigation destination is invalid or prohibited") from exc
         self._origin = origin
         self._budget = budget
+        self._search_navigation = bool(budget and budget.searching)
         self._request = active_browser_request.get()
         self._remaining = 12
         self._pending_path = pending_path
@@ -111,6 +113,11 @@ class BrowserNavigation:
         self._explicit = False
         self._pending_path = None
         self._redirect_from = None
+
+    @property
+    def initial_request_pending(self) -> bool:
+        """Whether the new explicit request is still waiting for authorization."""
+        return self.available and self._explicit and self._pending_path is not None
 
     def retire(self) -> None:
         self.available = False
@@ -138,7 +145,7 @@ class BrowserNavigation:
         if self._request is not None and self._request.finished:
             raise NavigationDenied("Browser navigation request ended")
         if self._budget is not None:
-            self._budget.reserve_browser(navigation=True)
+            self._budget.reserve_browser(navigation=not self._search_navigation)
         elif self._remaining:
             self._remaining -= 1
         else:

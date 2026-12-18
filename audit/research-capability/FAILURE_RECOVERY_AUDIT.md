@@ -1,0 +1,12 @@
+# Failure recovery audit
+
+[`_collect_stage`](../../app/browser_research.py) treats search responses, navigation results and extraction results separately. [`_execute_stages`](../../app/browser_research.py) preserves each stage's evidence while continuing to other independent areas.
+
+- **Search unavailable or empty.** Try another supported engine within the search and iteration caps. Query and engine pairs are deduplicated per stage. A source-count assignment focused on one preferred host can try a broader query after two failed or rejected pages with no accepted evidence.
+- **Navigation failure.** Record the failed URL and its status, and continue to another eligible candidate when budget remains. The scraper uses normal public browsing. Origin, URL, transport and deadline checks remain active.
+- **Extraction failure.** Record actual tool failure, mismatched URL, empty excerpt, duplicate source or lack of relevant evidence. A follow-up pass keeps accepted evidence and avoids reopening visited or failed URLs. It uses a different query/engine for remaining objectives rather than retrying every failed navigation.
+- **Planning failure.** If the provider fails to suggest stage queries, explicit scopes still provide bounded queries and the result surfaces the fallback. A flat request uses a conservative fallback query with the request as its matching scope. If synthesis raises a provider error, return the inspected excerpts with the error type and suppress the report.
+- **Budget exhaustion.** Preserve collected excerpts and accepted URLs. Continue viable independent stages under their shares. Exhaustion of request-wide counters or the deadline prevents further work. A dependent stage waits for its prerequisite.
+- **Deliverable failure.** Uninspected URLs, missing or out-of-order sections and missing scenario structure allow one correction within the provider and deadline caps. If the correction fails validation, the report is withheld. Filesystem creation uses exclusive create. Existing files stay intact. If the create succeeds and readback fails, JARVIS reports exactly that outcome and records the report as unverified.
+
+Runs use request-local state. Starting a new turn creates a new research budget and does not automatically resume an old stage. [Regression test results](REGRESSION_TEST_RESULTS.md) records which failures were injected in fixtures and what happened with live tools.

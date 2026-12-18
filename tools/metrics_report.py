@@ -16,7 +16,7 @@ VERDICT_THRESHOLDS = {'min_research_tasks': 8, 'calls_per_task_median': 4,
 
 def verdict(tasks, calls, records, daily, dashboard, baseline=None):
     print('\nVerdict inputs:')
-    research = [t for t in tasks if str(t.get('user_request', '')).strip().lower().startswith('research') and t.get('tool_call_count', 0) > 0]
+    research = [t for t in tasks if (t.get('task_kind') == 'research' or str(t.get('user_request', '')).strip().lower().startswith('research')) and t.get('tool_call_count', 0) > 0]
     counts = [t.get('llm_call_count', 0) for t in research]
     median_calls = statistics.median(counts) if counts else None
     print(f'  Research tasks with tools: {len(research)}; calls per task median={median_calls}, max={max(counts) if counts else "n/a"}')

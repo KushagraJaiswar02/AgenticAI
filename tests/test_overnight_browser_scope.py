@@ -11,7 +11,7 @@ from tests.test_youtube_direct_matchers import RecordingTool
     ("open_url", {"url": "https://elsewhere.example/private-path?private-query=123"}, "navigation", "elsewhere.example"),
     ("search_web", {"query": "private-query"}, "a web search", None),
 ])
-def test_research_denial_reports_action_and_host_only(name, args, label, host, caplog):
+def test_research_denial_reports_action_without_destination(name, args, label, host, caplog):
     calls = []
     url = "https://guide.example/index"
     registry = ToolRegistry([
@@ -33,5 +33,6 @@ def test_research_denial_reports_action_and_host_only(name, args, label, host, c
     assert reply == f"I blocked {label} because it was outside the browser research scope."
     assert calls == ["open_url", "get_page_content"]
     assert registry.audit_logger.records[-1]["action"] == name
-    assert registry.audit_logger.records[-1]["target_host"] == host
+    assert "target_host" not in registry.audit_logger.records[-1]
+    assert host is None or host not in caplog.text
     assert "private-path" not in caplog.text and "private-query" not in caplog.text

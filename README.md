@@ -10,6 +10,7 @@ The project targets **Windows and Python 3.12**. It is under active development;
 - Get the time, date, weather, and basic system information; evaluate arithmetic; and open the allowlisted Brave application.
 - Work with files inside configured filesystem boundaries, subject to validation and confirmation for consequential actions.
 - Open and inspect web pages and perform bounded browser research using Playwright.
+- Match the response and investigation effort to the request, track evidence and unresolved requirements, and verify requested report files through a separate read. [Answer-depth and completion design](audit/answer-depth/IMPLEMENTATION_REPORT.md)
 - Search and inspect YouTube videos through the YouTube Data API, and summarize or compare transcripts supplied by the user.
 - Fall back to a small deterministic intent router for certain simple tool requests when a provider fails recoverably. This is not a general-purpose language model.
 
@@ -100,7 +101,13 @@ Tool arguments are validated and evaluated by a policy engine before execution. 
 
 Cloud model requests and research synthesis may send user-provided content to the configured provider. Use local Ollama if that better suits your data requirements. A local SQLite database is initialized as `jarvis.db` in the working directory.
 
+`JARVIS_OFFLINE_MODE=true` routes models to Ollama. Set `JARVIS_NETWORK_DISABLED=true` to disable model calls, the startup Ollama probe, and the built-in network and external application tools. Recognized local operations can still run. The setting applies to JARVIS and is not an operating-system network sandbox.
+
+`create_file` requires a new target. To replace existing content, use `write_file` and review its confirmation. Permanent deletion requires typing `CONFIRM DELETE`. Default diagnostics record operation metadata without tool arguments or result bodies. Keep `DEBUG_LOG_FULL_PROMPTS` disabled when working with private data.
+
 ## Development and tests
+
+Use pip 26.2 or later to install the current requirements. The tested security updates are documented in the remediation reports.
 
 ```powershell
 python -m pytest -q

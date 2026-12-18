@@ -138,14 +138,14 @@ def test_filesystem_tools_use_boundary_and_confirmation(tmp_path: Path):
     with pytest.raises(ConfirmationRequiredError) as caught:
         registry.execute("delete_file", {"path": str(target)})
     assert target.exists()
-    registry.execute("delete_file", {"path": str(target)}, confirmation_request=caught.value.request, confirmation_response="yes")
+    registry.execute("delete_file", {"path": str(target)}, confirmation_request=caught.value.request, confirmation_response="CONFIRM DELETE")
     assert not target.exists()
 
 
 def test_audit_records_redact_secrets():
     audit = AuditLogger()
     audit.record(request_id="r1", tool_name="x", arguments={"api_key": "secret"}, execution_result="denied")
-    assert audit.records[0]["arguments"]["api_key"] == "[REDACTED]"
+    assert audit.records[0]["arguments"] == "[REDACTED]"
 
 
 def test_registry_returns_canonical_result_and_audits_failed_execution(tmp_path):

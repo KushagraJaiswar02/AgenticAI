@@ -199,6 +199,6 @@ def test_play_logs_route_and_reference_without_unredacting_audit(caplog):
         Orchestrator(provider, registry).process(f"play {url}")
 
     assert "handled_by=direct:play" in caplog.text
-    assert f'ref="{URL}&key=[REDACTED]"' in caplog.text
+    assert 'ref=' not in caplog.text and URL not in caplog.text
     assert "must-not-appear" not in caplog.text
     assert registry.audit_logger.records[-1]["arguments"] == "[REDACTED]"

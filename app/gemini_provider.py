@@ -157,6 +157,10 @@ class GeminiProvider(LLMProvider):
             return LLMResponse(tool_call=replace(call, _turn=turn))
 
         text = getattr(response, "text", None)
+        empty_text = text is None or isinstance(text, str) and not text.strip()
+        if empty_text and active_research.get() is not None and metrics.purpose.get() == "summarizer":
+            # Let research report validation classify and retry an empty text result.
+            return LLMResponse()
         if not isinstance(text, str) or not text.strip():
             raise InvalidProviderResponseError("Gemini returned an invalid response")
         return LLMResponse(text=text.strip())

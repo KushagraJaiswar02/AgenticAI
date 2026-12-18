@@ -26,12 +26,13 @@ class ConfirmationRequest:
 class ConfirmationManager:
     def __init__(self, ttl_seconds: float = 120.0, clock: Callable[[], float] | None = None) -> None:
         self._ttl_seconds = ttl_seconds
-        self._clock = clock or time.time
+        self._clock = clock or time.monotonic
         self._pending: dict[str, tuple[ConfirmationRequest, str]] = {}
 
     def create_request(self, tool_name: str, arguments: dict[str, Any], action_id: str, risk_level: RiskLevel, *, strong: bool = False, prompt: str | None = None) -> ConfirmationRequest:
         normalized = self._fingerprint(tool_name, arguments, action_id, risk_level)
-        target = json.dumps(arguments, sort_keys=True, default=str)
+        now = self._clock()
+        self._pending = {token: pending for token, pending in self._pending.items() if pending[0].expires_at > now}
         verb = "Type CONFIRM DELETE" if strong else "Proceed? [y/N]"
         request = ConfirmationRequest(
             token=secrets.token_urlsafe(18),
@@ -39,8 +40,8 @@ class ConfirmationManager:
             tool_name=tool_name,
             arguments=arguments,
             risk_level=risk_level,
-            prompt=prompt or f"This will execute {tool_name} with {target}. {verb}",
-            expires_at=self._clock() + self._ttl_seconds,
+            prompt=prompt or f"This will execute {tool_name}. {verb}",
+            expires_at=now + self._ttl_seconds,
         )
         self._pending[request.token] = (request, normalized)
         return request
@@ -49,7 +50,7 @@ class ConfirmationManager:
         pending = self._pending.pop(request.token, None)
         if pending is None:
             return False
-        if self._clock() >= request.expires_at:
+        if self._clock() >= pending[0].expires_at:
             return False
         expected = self._fingerprint(tool_name, arguments, action_id, risk_level)
         if pending[1] != expected:

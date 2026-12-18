@@ -48,6 +48,22 @@ def test_gemini_response_is_normalized() -> None:
     assert models.last_kwargs["contents"] == "hello"
 
 
+def test_empty_gemini_research_synthesis_reaches_report_validation():
+    from app import metrics
+    from app.research_budget import ResearchBudget, ResearchLimits, active_research
+    from app.research_synthesis import validate_synthesis
+
+    llm = provider(FakeModels(SimpleNamespace(text=None)))
+    research = active_research.set(ResearchBudget(ResearchLimits()))
+    purpose = metrics.purpose.set("summarizer")
+    try:
+        answer = llm.generate("Research evidence", tools=[])
+        assert validate_synthesis(answer.text, {})[1][0].code == "empty_output"
+    finally:
+        metrics.purpose.reset(purpose)
+        active_research.reset(research)
+
+
 def test_gemini_native_function_call_is_normalized() -> None:
     function_call = SimpleNamespace(name="weather", args={"location": "Ujjain"})
     part = SimpleNamespace(function_call=function_call, thought_signature=b"signature")

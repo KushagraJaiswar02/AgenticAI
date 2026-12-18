@@ -6,6 +6,8 @@ SQLAlchemy>=2.0,<3
 pydantic>=2.10,<3
 python-dotenv>=1.0,<2
 httpx>=0.27,<1
+certifi>=2026.10.19
+pyasn1>=0.6.5,<0.7
 playwright>=1.59,<2
-pytest>=8.3,<9
+pytest>=9.0.3,<10
 winrt-Windows.Media.Control>=4; sys_platform == "win32"

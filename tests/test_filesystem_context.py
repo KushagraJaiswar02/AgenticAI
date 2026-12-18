@@ -49,7 +49,7 @@ def test_create_then_write_content_uses_last_created_file(tmp_path: Path):
     assert context.last_modified_file == target
     with pytest.raises(ConfirmationRequiredError) as pending:
         registry.execute("delete_file", {"path": "that file"})
-    registry.execute("delete_file", {"path": "that file"}, confirmation_request=pending.value.request, confirmation_response="yes")
+    registry.execute("delete_file", {"path": "that file"}, confirmation_request=pending.value.request, confirmation_response="CONFIRM DELETE")
     assert not target.exists()
 
 
@@ -72,7 +72,7 @@ def test_read_rename_move_and_delete_update_context(tmp_path: Path):
     assert context.last_modified_file == moved
     with pytest.raises(ConfirmationRequiredError) as pending:
         registry.execute("delete_file", {"path": "moved.txt"})
-    registry.execute("delete_file", {"path": "moved.txt"}, confirmation_request=pending.value.request, confirmation_response="yes")
+    registry.execute("delete_file", {"path": "moved.txt"}, confirmation_request=pending.value.request, confirmation_response="CONFIRM DELETE")
     assert context.last_selected_file is None
 
 

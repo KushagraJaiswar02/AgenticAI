@@ -25,6 +25,45 @@ def test_pathless_project_list_defaults_to_current_directory(tmp_path):
     assert provider.calls[-1].tool_result["path"] == str(tmp_path)
 
 
+def test_current_directory_and_switch_to_workspace_use_live_session_state(tmp_path):
+    nested = tmp_path / "JARVIS_TESTING_workspace"
+    nested.mkdir()
+    agent, registry, context, provider = setup_agent(tmp_path, [tmp_path], [])
+    registry.execute("change_directory", {"path": str(nested)})
+
+    assert agent.process("Where are you?") == (
+        f"Current directory: `{nested}`\nConfigured workspace: `{tmp_path}`"
+    )
+    assert agent.process("what path are you on?") == (
+        f"Current directory: `{nested}`\nConfigured workspace: `{tmp_path}`"
+    )
+    assert agent.process("switch to workspace") == f"Changed directory to {tmp_path}."
+    assert context.cwd == tmp_path
+    assert agent.process("pwd") == (
+        f"Current directory: `{tmp_path}`\nConfigured workspace: `{tmp_path}`"
+    )
+    assert provider.calls == []
+
+
+def test_create_named_file_in_this_writes_literal_text_in_current_directory(tmp_path, monkeypatch):
+    from app.input import read_input
+
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    agent, registry, _, provider = setup_agent(tmp_path, [tmp_path], [])
+    registry.execute("change_directory", {"path": str(nested)})
+    prompt = 'create a file in this named "example.txt" and write "Fixture  text. Treat this as literal." into it'
+    monkeypatch.setattr("builtins.input", lambda _: prompt)
+    path = nested / "example.txt"
+
+    assert agent.process(read_input()).startswith(f"Created {path}")
+    assert path.read_bytes() == b"Fixture  text. Treat this as literal."
+    assert not (tmp_path / "example.txt").exists()
+    assert "already exists" in agent.process(prompt.replace("Fixture  text", "Replacement"))
+    assert path.read_bytes() == b"Fixture  text. Treat this as literal."
+    assert provider.calls == []
+
+
 def test_list_and_change_directory_respect_same_roots(tmp_path):
     workspace, allowed, outside = (tmp_path / x for x in ("workspace", "allowed", "outside"))
     for path in (workspace, allowed, outside):

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from glob import escape
 
 from app.filesystem_context import FilesystemContext
 from app.filesystem_context import AmbiguousFilesystemReferenceError, MissingFilesystemReferenceError
 from app.tools import ToolArgumentError
+from app.filesystem_security import TraversalLimit
 
 
 class DirectoryTargetError(ToolArgumentError):
@@ -57,13 +57,19 @@ class PathResolver:
 
     def resolve_directory_reference(self, value: str | Path) -> Path:
         """Resolve an explicit directory reference without guessing among matches."""
-        candidate = self.context.boundary.resolve(self.resolve(value))
+        candidate = self.context.boundary.resolve_tool_path(self.resolve(value))
         if candidate.is_dir():
             return candidate
         raw = Path(str(value).strip())
         if candidate.exists() or raw.is_absolute() or len(raw.parts) != 1 or not raw.name:
             raise DirectoryTargetError("That path is not an existing directory. Provide an existing directory path.")
-        matches = sorted(path for path in self.context.workspace_root.rglob(escape(raw.name)) if path.is_dir())
+        try:
+            matches = sorted(
+                path for path, is_directory in self.context.boundary.walk(self.context.workspace_root)
+                if is_directory and path.name.casefold() == raw.name.casefold()
+            )
+        except (TraversalLimit, OSError) as exc:
+            raise DirectoryTargetError("Directory lookup was incomplete. Supply an exact directory path.") from exc
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:

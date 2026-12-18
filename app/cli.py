@@ -11,12 +11,19 @@ def main():
     auth.add_argument('--client-secret', help='Path to the Desktop client JSON outside the project')
     args = parser.parse_args()
     if args.command == 'youtube' and args.youtube_command == 'auth':
+        from app.config import ConfigurationError, load_settings
         from app.youtube.oauth import authorize, has_client_config, YouTubeAuthError
         try:
+            if load_settings().network_disabled:
+                print('YouTube authorization is unavailable while network access is disabled.')
+                return 1
             path = args.client_secret
             if not path and not has_client_config():
                 path = input('Desktop OAuth client JSON path (outside the project): ').strip()
             authorize(path)
+        except ConfigurationError:
+            print('JARVIS configuration is invalid.')
+            return 1
         except (YouTubeAuthError, OSError) as exc:
             print(str(exc) if isinstance(exc, YouTubeAuthError) else 'Client secret file could not be read.')
             return 1

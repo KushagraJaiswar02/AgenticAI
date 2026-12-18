@@ -64,9 +64,9 @@ def main():
                'tools_called': [item['tool_name'] for item in calls],
                'outcome': task.get('outcome') if task else 'unverified',
                'llm_calls': task.get('llm_call_count') if task else None,
-               'answer_preview': (task.get('final_answer_preview') or '')[:200] if task else None,
+               'response_chars': task.get('response_chars') if task else None,
                'quota_units_estimate': sum(estimates) if estimates else None,
-               'failed_tools': [{'tool': item['tool_name'], 'reason': item.get('failure_reason')} for item in calls if not item.get('success')],
+               'failed_tools': [{'tool': item['tool_name'], 'status': item.get('result_status'), 'error_type': item.get('error_type')} for item in calls if not item.get('success')],
                'exit_code': process.returncode}
         rows.append(row)
         output.parent.mkdir(parents=True, exist_ok=True)

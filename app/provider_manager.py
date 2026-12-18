@@ -269,6 +269,8 @@ def create_provider_manager(
     constructors: dict[str, Callable[[Settings], LLMProvider]] | None = None,
 ) -> ProviderManager:
     logger = logger or logging.getLogger("jarvis")
+    if settings.network_disabled:
+        return ProviderManager([], logger=logger)
     from app.gemini_provider import GeminiProvider
     from app.groq_provider import GroqProvider
     from app.ollama_provider import OllamaProvider

@@ -24,6 +24,7 @@ class Settings:
     llm_provider_order: tuple[str, ...] = ("gemini", "openrouter", "groq", "ollama")
     llm_request_timeout: float = 30.0
     offline_mode: bool = False
+    network_disabled: bool = False
     fallback_enabled: bool = True
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.8-flash"
@@ -91,6 +92,8 @@ def load_settings(*, dotenv_path: str | None = None) -> Settings:
             evidence_chars=int(os.getenv("JARVIS_RESEARCH_MAX_EVIDENCE_CHARS", "16000")),
             seconds=float(os.getenv("JARVIS_RESEARCH_MAX_SECONDS", "90")),
             provider_calls=int(os.getenv("JARVIS_RESEARCH_MAX_PROVIDER_CALLS", "8")),
+            searches=int(os.getenv("JARVIS_RESEARCH_MAX_SEARCHES", "8")),
+            extractions=int(os.getenv("JARVIS_RESEARCH_MAX_EXTRACTIONS", "12")),
         )
     except ValueError as exc:
         raise ConfigurationError("Invalid provider timeout, context window, or research limit") from exc
@@ -110,6 +113,7 @@ def load_settings(*, dotenv_path: str | None = None) -> Settings:
         llm_provider_order=provider_order,
         llm_request_timeout=request_timeout,
         offline_mode=_bool("JARVIS_OFFLINE_MODE", False),
+        network_disabled=_bool("JARVIS_NETWORK_DISABLED", False),
         fallback_enabled=_bool("LLM_FALLBACK_ENABLED", True),
         gemini_api_key=os.getenv("GEMINI_API_KEY"),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip(),

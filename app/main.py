@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from pathlib import Path
 
 import httpx
 
@@ -13,6 +14,7 @@ from app.errors import ApplicationError, LLMProviderError, UnexpectedApplication
 from app.input import read_input
 from app.logging_config import configure_logging
 from app.orchestrator import Orchestrator
+from app.research_checkpoints import CHECKPOINT_PATH, ResearchCheckpoints
 from app.provider_factory import create_llm_provider
 from app.provider_failures import ProviderUnavailableError
 from app.response import render_response
@@ -58,10 +60,14 @@ def main() -> int:
     logger = configure_logging()
     try:
         settings = load_settings()
-        boundary = FilesystemBoundary(list(settings.filesystem_allowed_roots))
+        boundary = FilesystemBoundary(
+            list(settings.filesystem_allowed_roots),
+            protected_paths=(Path(__file__).resolve().parents[1] / "logs", Path.cwd() / "jarvis.db"),
+        )
         logger.warning("Filesystem workspace=%s allowed_roots=%s", settings.jarvis_workspace, "; ".join(map(str, boundary.roots)))
         filesystem_context = FilesystemContext.create(settings.jarvis_workspace, boundary, settings.project_root)
-        _log_ollama_status(settings, logger)
+        if not settings.network_disabled:
+            _log_ollama_status(settings, logger)
         Database(settings.database_url)
         llm_provider = create_llm_provider(settings)
     except ConfigurationError as exc:
@@ -73,7 +79,7 @@ def main() -> int:
 
     browser_context = BrowserContext()
     state = ConversationState(filesystem_context=filesystem_context, browser_context=browser_context)
-    youtube_tools = create_youtube_tools(None if settings.offline_mode else settings.youtube_data_api_key)
+    youtube_tools = create_youtube_tools(None if settings.offline_mode or settings.network_disabled else settings.youtube_data_api_key)
     youtube_service = YouTubeService(youtube_tools[0].api)
     tool_registry = ToolRegistry(
         [
@@ -96,12 +102,14 @@ def main() -> int:
             DislikeTool(state.youtube, youtube_service.api),
             ClearRatingTool(state.youtube, youtube_service.api),
             *create_media_tools(state.youtube, youtube_service.api),
-        ]
+        ],
+        network_disabled=settings.network_disabled,
     )
     orchestrator = Orchestrator(
         llm_provider, tool_registry=tool_registry, logger=logger,
         confirmation_callback=lambda prompt: input(f"JARVIS: {prompt}\n> "),
         state=state, research_limits=getattr(settings, "research_limits", None),
+        research_checkpoints=ResearchCheckpoints(CHECKPOINT_PATH),
     )
 
     try:
@@ -130,10 +138,10 @@ def _run_cli_loop(orchestrator: Orchestrator, logger: logging.Logger) -> int:
         except LLMProviderError:
             print("JARVIS: I could not process that request.")
         except UnexpectedApplicationError as exc:
-            logger.exception("Request failed: %s", exc)
+            logger.error("Request failed (%s)", type(exc).__name__)
             print("JARVIS: I could not process that request.")
         except ApplicationError as exc:
-            logger.error("Request failed: %s", exc)
+            logger.error("Request failed (%s)", type(exc).__name__)
             print(f"JARVIS: {exc}")
 
 

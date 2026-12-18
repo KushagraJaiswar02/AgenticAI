@@ -10,4 +10,4 @@ def normalize_input(value: str) -> str:
 
 def read_input(prompt: str = "User: ") -> str:
     """Read one terminal message."""
-    return normalize_input(input(prompt))
+    return input(prompt).strip()

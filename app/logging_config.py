@@ -17,6 +17,11 @@ class SecretRedactingFilter(logging.Filter):
         message = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", message)
         record.msg = message
         record.args = ()
+        if record.exc_info:
+            record.msg = f"{message} ({record.exc_info[0].__name__})"
+            record.exc_info = None
+        record.exc_text = None
+        record.stack_info = None
         return True
 
 

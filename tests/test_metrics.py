@@ -194,7 +194,7 @@ def test_pacing_and_quota_event(log):
     items = read(log)
     event = next(x for x in items if x['type'] == 'quota_event')
     assert event['calls_in_last_60s'] >= 1 and event['daily_calls_so_far'] >= 1
-    assert event['retry_after'] == '42' and 'per-day' in event['quota_details']
+    assert event['retry_after'] == '42' and 'quota_details' not in event
     assert event['run_label'] == 'test'
 
 
@@ -251,15 +251,14 @@ def test_tool_result_and_exception_evidence_is_redacted(log, monkeypatch):
     with pytest.raises(UnknownToolError):
         registry.execute('unknown', {})
     first, second = read(log)
-    assert first['failure_reason'] == 'blocked [REDACTED]'
-    assert '[REDACTED]' in first['result_summary'] and len(first['result_summary']) <= 300
-    assert (first['final_url'], first['http_status']) == ('https://example.org/final', 403)
-    assert first['exception_type'] is None
-    assert second['exception_type'] == 'UnknownToolError'
-    assert 'unknown' in second['exception_message']
+    assert first['http_status'] == 403 and first['success'] is False
+    assert second['error_type'] == 'UnknownToolError'
+    for item in (first, second):
+        assert not {'args_summary', 'result_summary', 'final_url', 'exception_message'}.intersection(item)
+    assert 'secret-value-123' not in log.read_text(encoding='utf-8')
 
 
-def test_task_answer_preview_is_redacted_and_limited(log, monkeypatch):
+def test_task_diagnostics_only_record_response_size(log, monkeypatch):
     from app.orchestrator import Orchestrator
     from app.fake_provider import FakeLLMProvider
     from app.llm import LLMResponse
@@ -268,7 +267,9 @@ def test_task_answer_preview_is_redacted_and_limited(log, monkeypatch):
     answer = 'secret-value-123 ' + 'a' * 600
     assert Orchestrator(FakeLLMProvider(responses=[LLMResponse(text=answer)])).process('hi') == answer
     task = next(item for item in read(log) if item['type'] == 'task')
-    assert task['final_answer_preview'] == ('[REDACTED] ' + 'a' * 600)[:500]
+    assert task['response_chars'] == len(answer)
+    assert 'final_answer_preview' not in task and 'user_request' not in task
+    assert answer not in log.read_text(encoding='utf-8')
 
 
 @pytest.mark.parametrize(('statuses', 'reason', 'expected'), [
@@ -285,6 +286,9 @@ def test_research_task_outcome_uses_structured_coverage(log, monkeypatch, status
     from app.tools import ToolRegistry
     def run(prompt, budget, **kwargs):
         state = ResearchState(prompt, [Objective(str(i), status=status) for i, status in enumerate(statuses)], stop_reason=reason)
+        if 'supported' in statuses:
+            state.accepted_sources[('example.com', '/evidence')] = 'https://example.com/evidence'
+            state.evidence.append({'url': 'https://example.com/evidence', 'content': 'Test evidence'})
         kwargs['on_state'](state)
         return 'identical answer in every case'
     monkeypatch.setattr('app.orchestrator.run_research', run)

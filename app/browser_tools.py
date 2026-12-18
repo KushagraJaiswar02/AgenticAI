@@ -157,6 +157,7 @@ class SearchWebTool(BrowserTool):
     _SEARCH_URLS = {
         "google": "https://www.google.com/search?q={}",
         "duckduckgo": "https://duckduckgo.com/?q={}",
+        "duckduckgo_html": "https://html.duckduckgo.com/html/?q={}",
     }
 
     @staticmethod
@@ -190,6 +191,8 @@ class SearchWebTool(BrowserTool):
         query = arguments.query if isinstance(arguments, SearchWebInput) else str(arguments["query"])
         engine = arguments.engine if isinstance(arguments, SearchWebInput) else str(arguments.get("engine", "duckduckgo"))
         template = self._SEARCH_URLS.get(engine)
+        if engine == "duckduckgo_html" and active_research.get() is None:
+            template = None
         if template is None:
             error = "Search engine must be 'google' or 'duckduckgo'"
             data = {"status": "invalid_engine", "error": error}
@@ -212,6 +215,7 @@ class SearchWebTool(BrowserTool):
             data = {**data, "note": "Results page opened. Use get_page_content to read visible content if needed."}
             if active_research.get() is not None:
                 data["sources"] = self.context.discover_search_sources(engine, search_url)
+                data["search_status"] = "results" if data["sources"] else "no_verified_results"
         return ToolExecutionResult(data.get("status") == "navigated", data=data, error=data.get("error"))
 
 
