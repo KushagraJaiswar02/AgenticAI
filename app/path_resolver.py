@@ -6,6 +6,12 @@ from pathlib import Path
 
 from app.filesystem_context import FilesystemContext
 from app.filesystem_context import AmbiguousFilesystemReferenceError, MissingFilesystemReferenceError
+from app.tools import ToolArgumentError
+from app.filesystem_security import TraversalLimit
+
+
+class DirectoryTargetError(ToolArgumentError):
+    """The proposed target does not name a valid directory."""
 
 
 class PathResolver:
@@ -24,7 +30,7 @@ class PathResolver:
             return self.context.workspace_root
         if semantic in {"project", "jarvis project"}:
             return self.context.project_root
-        if semantic in {"current", "current directory", "here", "this folder"}:
+        if semantic in {"current", "current directory", "here"}:
             return self.context.current_directory
         if semantic in {"this project"}:
             return self.context.project_root
@@ -51,14 +57,22 @@ class PathResolver:
 
     def resolve_directory_reference(self, value: str | Path) -> Path:
         """Resolve an explicit directory reference without guessing among matches."""
-        candidate = self.resolve(value)
-        if candidate.exists() and candidate.is_dir():
+        candidate = self.context.boundary.resolve_tool_path(self.resolve(value))
+        if candidate.is_dir():
             return candidate
-        name = Path(str(value).strip()).name
-        matches = sorted(path for path in self.context.workspace_root.rglob(name) if path.is_dir())
+        raw = Path(str(value).strip())
+        if candidate.exists() or raw.is_absolute() or len(raw.parts) != 1 or not raw.name:
+            raise DirectoryTargetError("That path is not an existing directory. Provide an existing directory path.")
+        try:
+            matches = sorted(
+                path for path, is_directory in self.context.boundary.walk(self.context.workspace_root)
+                if is_directory and path.name.casefold() == raw.name.casefold()
+            )
+        except (TraversalLimit, OSError) as exc:
+            raise DirectoryTargetError("Directory lookup was incomplete. Supply an exact directory path.") from exc
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
             listed = ", ".join(str(path) for path in matches[:5])
             raise AmbiguousFilesystemReferenceError(f"Which directory do you mean: {listed}?")
-        raise MissingFilesystemReferenceError(f"Directory '{value}' was not found inside the workspace")
+        raise DirectoryTargetError("That path is not an existing directory. Provide an existing directory path.")

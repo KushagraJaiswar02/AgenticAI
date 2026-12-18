@@ -4,21 +4,28 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
-from app.browser_security import BROWSER_TOOL_NAMES
-from app.youtube_identity import YOUTUBE_TOOLS
+_METADATA = frozenset({
+    "request_id", "tool_name", "risk_level", "policy_decision", "confirmation_required",
+    "confirmation_result", "execution_result", "provider", "duration", "reason", "action",
+    "http_status", "playback_checks", "timestamp",
+})
+
 
 class AuditLogger:
     def __init__(self, logger: logging.Logger | None = None) -> None:
         self._logger = logger or logging.getLogger("jarvis.audit")
-        self.records: list[dict[str, Any]] = []
+        self.records: deque[dict[str, Any]] = deque(maxlen=1000)
 
     def record(self, **record: Any) -> None:
-        if record.get("tool_name") in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS and "arguments" in record:
-            record["arguments"] = "[REDACTED]"
-        safe = {key: self._sanitize(value, key) for key, value in record.items()}
+        safe = {key: self._sanitize(value, key) for key, value in record.items() if key in _METADATA}
+        if record.get("chosen_target") in ("app", "brave"):
+            safe["chosen_target"] = record["chosen_target"]
+        if "arguments" in record:
+            safe["arguments"] = "[REDACTED]"
         safe.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
         self.records.append(safe)
         self._logger.info("tool_audit %s", json.dumps(safe, sort_keys=True, default=str))

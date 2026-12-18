@@ -53,6 +53,89 @@ def make_registry(backend: FakeBrowserBackend | None = None, **kwargs) -> tuple[
     return ToolRegistry(create_browser_tools(context), **kwargs), context
 
 
+@pytest.mark.parametrize('kind', ['429', 'title'])
+def test_challenge_stops_same_domain_for_current_task(kind):
+    from app.browser_navigation import BrowserRequest, active_browser_request
+    from app.browser_context import BrowserHTTPError
+
+    class Challenged(FakeBrowserBackend):
+        def navigate(self, url):
+            self.navigations.append(url)
+            self.url = url
+            if kind == '429':
+                self.title = 'Rate limited'
+                raise BrowserHTTPError(429, url)
+            self.title = 'Just a moment...'
+            self.last_navigation_http_status = 200
+            return url, self.title
+
+    backend = Challenged()
+    registry, _ = make_registry(backend)
+    token = active_browser_request.set(BrowserRequest())
+    try:
+        first = registry.execute('open_url', {'url': 'https://example.com/one'})
+        second = registry.execute('open_url', {'url': 'https://example.com/two'})
+        assert not first.success and not second.success
+        assert first.error == second.error
+        assert 'example.com' in first.error and ('429' if kind == '429' else '200') in first.error
+        assert backend.navigations == ['https://example.com/one']
+    finally:
+        active_browser_request.reset(token)
+
+
+def test_challenge_does_not_block_other_domain():
+    from app.browser_navigation import BrowserRequest, active_browser_request
+    from app.browser_context import BrowserHTTPError
+
+    class Challenged(FakeBrowserBackend):
+        def navigate(self, url):
+            if 'example.com' in url:
+                self.navigations.append(url)
+                raise BrowserHTTPError(429, url)
+            return super().navigate(url)
+
+    backend = Challenged()
+    registry, _ = make_registry(backend)
+    token = active_browser_request.set(BrowserRequest())
+    try:
+        assert not registry.execute('open_url', {'url': 'https://example.com/'}).success
+        assert registry.execute('open_url', {'url': 'https://other.example/'}).success
+        assert backend.navigations == ['https://example.com/', 'https://other.example/']
+    finally:
+        active_browser_request.reset(token)
+
+
+def test_403_blocks_only_same_domain_and_only_current_task():
+    from app.browser_navigation import BrowserRequest, active_browser_request
+    from app.browser_context import BrowserHTTPError
+
+    class Denied(FakeBrowserBackend):
+        def navigate(self, url):
+            if 'example.com' in url:
+                self.navigations.append(url)
+                raise BrowserHTTPError(403, url)
+            return super().navigate(url)
+
+    backend = Denied()
+    registry, _ = make_registry(backend)
+    token = active_browser_request.set(BrowserRequest())
+    try:
+        first = registry.execute('open_url', {'url': 'https://example.com/one'})
+        second = registry.execute('open_url', {'url': 'https://example.com/two'})
+        other = registry.execute('open_url', {'url': 'https://other.example/'})
+        assert not first.success and not second.success and other.success
+        assert first.error == second.error == 'Site example.com denied access (HTTP 403).'
+        assert backend.navigations == ['https://example.com/one', 'https://other.example/']
+    finally:
+        active_browser_request.reset(token)
+    token = active_browser_request.set(BrowserRequest())
+    try:
+        third = registry.execute('open_url', {'url': 'https://example.com/three'})
+        assert not third.success and backend.navigations[-1] == 'https://example.com/three'
+    finally:
+        active_browser_request.reset(token)
+
+
 def test_browser_tools_register_with_simple_schemas():
     registry, _ = make_registry()
 
@@ -182,7 +265,7 @@ def test_scripted_orchestrator_can_navigate_before_requesting_browser_open():
         LLMResponse(tool_call=ToolCall("open_url", {"url": "https://react.dev/reference/react"}, "three")),
         LLMResponse(text="Opened React docs."),
     ])
-    assert Orchestrator(provider, registry).process("Open the React docs") == "Opened React docs."
+    assert "Opened https://react.dev/reference/react" in Orchestrator(provider, registry).process("Open the React docs")
     assert provider.calls[1].tool_result["status"] == "navigated"
     assert provider.calls[2].tool_result["status"] == "opened"
     assert provider.calls[3].tool_result["status"] == "navigated"
@@ -361,7 +444,7 @@ def test_search_web_is_registered_with_described_parameters():
 
     assert definition.parameters["properties"]["query"]["description"]
     assert definition.parameters["properties"]["engine"]["description"]
-    assert "returns no result text" in definition.description.lower()
+    assert "get_page_content" in definition.description
     assert "get_page_content" in definition.description
 
 

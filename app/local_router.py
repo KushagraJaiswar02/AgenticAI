@@ -134,6 +134,12 @@ class RuleIntentRecognizer:
 
     @staticmethod
     def _recognize_calculator(message: str) -> IntentMatch | None:
+        cost = re.fullmatch(
+            r"calculate (?:the )?total cost of (\d{1,9}) items? at [₹$€£]\s*(\d{1,9}(?:\.\d{1,2})?) each(?:,? and explain the calculation)?[.!?]?",
+            message,
+        )
+        if cost:
+            return IntentMatch("calculator", 0.96, {"expression": f"{cost[1]} * {cost[2]}"})
         expression = message
         for prefix in ("calculate ", "what is ", "what's ", "how much is "):
             if expression.startswith(prefix):

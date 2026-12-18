@@ -11,9 +11,13 @@ from google import genai
 from google.genai import types
 
 from app.browser_observation import browser_summary_input
+from app.llm import TOOL_USE_INSTRUCTION
+from app import metrics
+from app import llm_attempt_cap as cap
 from app.config import Settings
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
+from app.request_shape import gemini_shape
 from app.research_budget import ResearchLimitReached, active_research, research_timeout
 
 
@@ -29,6 +33,14 @@ class GeminiProvider(LLMProvider):
                 timeout=int(settings.gemini_timeout * 1000),
             ),
         )
+        self._cap_hook = False
+        try:
+            hooks = self._client._api_client._httpx_client.event_hooks["request"]
+            if cap.request_hook not in hooks:
+                hooks.insert(0, cap.request_hook)
+            self._cap_hook = True
+        except (AttributeError, KeyError, TypeError):
+            pass
         self._model = settings.gemini_model
         self._timeout = settings.gemini_timeout
         self._pending_tool_context: Any | None = None
@@ -69,6 +81,9 @@ class GeminiProvider(LLMProvider):
         if system_instruction is not None:
             config = config or types.GenerateContentConfig()
             config.system_instruction = system_instruction
+        elif tools:
+            config = config or types.GenerateContentConfig()
+            config.system_instruction = TOOL_USE_INSTRUCTION
         if observation_only:
             # Gemini can emit another native call from prior function turns even without declarations.
             # Use a text-only request while keeping the model and provider that own this turn.
@@ -111,15 +126,17 @@ class GeminiProvider(LLMProvider):
                     timeout=max(1, int(research_timeout(self._timeout) * 1000)),
                     retry_options=types.HttpRetryOptions(attempts=1),
                 )
-            response = self._client.models.generate_content(
+            response = metrics.invoke("gemini", model, {"contents": contents if continuation or conversation else prompt, "tools": tools, "system_instruction": getattr(config, "system_instruction", None)}, lambda: cap.perform(lambda: self._client.models.generate_content(
                 model=model,
                 contents=contents if continuation or conversation else prompt,
                 config=config,
-            )
+            ), uses_hook=self._cap_hook), thinking_config={"enabled": None, "budget": getattr(getattr(config, "thinking_config", None), "thinking_budget", None)}, timeout=self._timeout)
         except ResearchLimitReached:
             raise
         except Exception as exc:
-            raise LLMProviderError("Gemini request failed") from exc
+            error = LLMProviderError("Gemini request failed")
+            error.request_shape = gemini_shape(contents, [] if observation_only else tools)
+            raise error from exc
 
         call = self._extract_tool_call(response, tools)
         if call is not None:
@@ -140,6 +157,10 @@ class GeminiProvider(LLMProvider):
             return LLMResponse(tool_call=replace(call, _turn=turn))
 
         text = getattr(response, "text", None)
+        empty_text = text is None or isinstance(text, str) and not text.strip()
+        if empty_text and active_research.get() is not None and metrics.purpose.get() == "summarizer":
+            # Let research report validation classify and retry an empty text result.
+            return LLMResponse()
         if not isinstance(text, str) or not text.strip():
             raise InvalidProviderResponseError("Gemini returned an invalid response")
         return LLMResponse(text=text.strip())
@@ -157,6 +178,9 @@ class GeminiProvider(LLMProvider):
         return getattr(candidates[0], "content", None)
 
     def _extract_tool_call(self, response: Any, tools: list[ToolDefinition] | None = None) -> ToolCall | None:
+        candidates = getattr(response, "candidates", None) or []
+        if candidates and "MALFORMED_FUNCTION_CALL" in str(getattr(candidates[0], "finish_reason", "")):
+            raise InvalidProviderResponseError("Gemini returned a malformed function call")
         content = self._get_model_content(response)
         calls = [
             part.function_call for part in getattr(content, "parts", None) or []
@@ -180,6 +204,8 @@ class GeminiProvider(LLMProvider):
     @staticmethod
     def _extract_textual_tool_call(text: str, tools: list[ToolDefinition] | None) -> ToolCall | None:
         """Normalize Gemini's observed textual tool-call fallback, never arbitrary prose."""
+        if re.match(r"^TOOL_CALL\s+default_api:", text.strip()):
+            raise InvalidProviderResponseError("Gemini returned a malformed textual function call")
         match = re.fullmatch(r"TOOL_CALL\s+([A-Za-z_][A-Za-z0-9_]*)\s+(.+)", text.strip(), re.DOTALL)
         if match is None:
             return None
@@ -198,8 +224,17 @@ class GeminiProvider(LLMProvider):
     @staticmethod
     def _to_tool_declarations(tools: list[ToolDefinition]) -> list[Any]:
         declarations: list[Any] = []
+        def gemini_schema(value):
+            # The Gemini generateContent endpoint rejects additional_properties in
+            # function schemas. Runtime Pydantic validation remains authoritative.
+            if isinstance(value, dict):
+                return {key: gemini_schema(item) for key, item in value.items()
+                        if key not in {"additionalProperties", "additional_properties"}}
+            if isinstance(value, list):
+                return [gemini_schema(item) for item in value]
+            return value
         for tool in tools:
-            schema = tool.parameters
+            schema = gemini_schema(tool.parameters)
             declarations.append(
                 types.FunctionDeclaration(
                     name=tool.name,

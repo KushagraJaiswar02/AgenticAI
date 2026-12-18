@@ -8,6 +8,13 @@ from typing import Any
 
 from app.errors import LLMProviderError
 
+READ_FILE_AMBIGUITY_INSTRUCTION = "If read_file returns ambiguous, show the candidates as a numbered list and ask the user to pick. Never pick one yourself."
+TOOL_USE_INSTRUCTION = (
+    READ_FILE_AMBIGUITY_INSTRUCTION
+    + " If a step has a delay, do not perform it. Say you cannot time it and offer to do it now."
+    + " Statements about what the user is doing or feeling are not requests, so do not call a tool for them."
+)
+
 
 @dataclass(frozen=True)
 class ToolDefinition:
@@ -51,6 +58,7 @@ class LLMResponse:
 
     text: str = ""
     tool_call: ToolCall | None = None
+    recovered: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,6 +67,7 @@ class ConversationMessage:
 
     role: str
     content: str
+    call_id: str | None = None
 
 
 class LLMProvider(ABC):

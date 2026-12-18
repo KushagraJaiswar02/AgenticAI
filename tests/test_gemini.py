@@ -48,6 +48,22 @@ def test_gemini_response_is_normalized() -> None:
     assert models.last_kwargs["contents"] == "hello"
 
 
+def test_empty_gemini_research_synthesis_reaches_report_validation():
+    from app import metrics
+    from app.research_budget import ResearchBudget, ResearchLimits, active_research
+    from app.research_synthesis import validate_synthesis
+
+    llm = provider(FakeModels(SimpleNamespace(text=None)))
+    research = active_research.set(ResearchBudget(ResearchLimits()))
+    purpose = metrics.purpose.set("summarizer")
+    try:
+        answer = llm.generate("Research evidence", tools=[])
+        assert validate_synthesis(answer.text, {})[1][0].code == "empty_output"
+    finally:
+        metrics.purpose.reset(purpose)
+        active_research.reset(research)
+
+
 def test_gemini_native_function_call_is_normalized() -> None:
     function_call = SimpleNamespace(name="weather", args={"location": "Ujjain"})
     part = SimpleNamespace(function_call=function_call, thought_signature=b"signature")
@@ -251,3 +267,17 @@ def test_gemini_failure_is_structured() -> None:
 def test_gemini_malformed_response_is_rejected() -> None:
     with pytest.raises(InvalidProviderResponseError, match="invalid response"):
         provider(FakeModels(SimpleNamespace(text=None))).generate("hello")
+
+
+def test_function_schema_drops_unsupported_extra_properties_without_mutating():
+    from app.gemini_provider import GeminiProvider
+    from app.llm import ToolDefinition
+    schema = {"type": "object", "additionalProperties": False,
+              "properties": {"nested": {"type": "object", "additionalProperties": False,
+                                         "properties": {"target": {"type": "string", "enum": ["app", "brave"]}}}}}
+    definition = ToolDefinition(name="sample", description="example", parameters=schema)
+    declaration = GeminiProvider._to_tool_declarations([definition])[0]
+    converted = declaration.model_dump(by_alias=True, exclude_none=True)
+    assert "additionalProperties" not in str(converted) and "additional_properties" not in str(converted)
+    assert schema["additionalProperties"] is False
+    assert converted["parameters"]["properties"]["nested"]["properties"]["target"]["enum"] == ["app", "brave"]

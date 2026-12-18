@@ -24,6 +24,7 @@ class Settings:
     llm_provider_order: tuple[str, ...] = ("gemini", "openrouter", "groq", "ollama")
     llm_request_timeout: float = 30.0
     offline_mode: bool = False
+    network_disabled: bool = False
     fallback_enabled: bool = True
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.8-flash"
@@ -91,14 +92,17 @@ def load_settings(*, dotenv_path: str | None = None) -> Settings:
             evidence_chars=int(os.getenv("JARVIS_RESEARCH_MAX_EVIDENCE_CHARS", "16000")),
             seconds=float(os.getenv("JARVIS_RESEARCH_MAX_SECONDS", "90")),
             provider_calls=int(os.getenv("JARVIS_RESEARCH_MAX_PROVIDER_CALLS", "8")),
+            searches=int(os.getenv("JARVIS_RESEARCH_MAX_SEARCHES", "8")),
+            extractions=int(os.getenv("JARVIS_RESEARCH_MAX_EXTRACTIONS", "12")),
         )
     except ValueError as exc:
         raise ConfigurationError("Invalid provider timeout, context window, or research limit") from exc
     if min(request_timeout, gemini_timeout, openrouter_timeout, groq_timeout, ollama_timeout) <= 0 or context_window <= 0:
         raise ConfigurationError("Timeouts and context window must be positive")
 
-    project_root = str(Path(os.getenv("JARVIS_PROJECT_ROOT", "").strip() or os.getcwd()).expanduser().resolve())
-    workspace_root = str(Path(os.getenv("JARVIS_WORKSPACE", "").strip() or Path(project_root).parent).expanduser().resolve())
+    configured_project = os.getenv("JARVIS_PROJECT_ROOT", "").strip()
+    workspace_root = str(Path(os.getenv("JARVIS_WORKSPACE", "").strip() or configured_project or os.getcwd()).expanduser().resolve())
+    project_root = str(Path(configured_project).expanduser().resolve()) if configured_project else workspace_root
     allowed_value = os.getenv("JARVIS_ALLOWED_ROOTS", "").strip() or workspace_root
     general = os.getenv("OLLAMA_GENERAL_MODEL", os.getenv("OLLAMA_SIMPLE_MODEL", "llama3.2:3b")).strip()
     coding = os.getenv("OLLAMA_CODING_MODEL", os.getenv("OLLAMA_COMPLEX_MODEL", "qwen3:4b")).strip()
@@ -109,6 +113,7 @@ def load_settings(*, dotenv_path: str | None = None) -> Settings:
         llm_provider_order=provider_order,
         llm_request_timeout=request_timeout,
         offline_mode=_bool("JARVIS_OFFLINE_MODE", False),
+        network_disabled=_bool("JARVIS_NETWORK_DISABLED", False),
         fallback_enabled=_bool("LLM_FALLBACK_ENABLED", True),
         gemini_api_key=os.getenv("GEMINI_API_KEY"),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip(),

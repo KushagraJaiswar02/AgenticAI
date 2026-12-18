@@ -49,7 +49,7 @@ def test_create_then_write_content_uses_last_created_file(tmp_path: Path):
     assert context.last_modified_file == target
     with pytest.raises(ConfirmationRequiredError) as pending:
         registry.execute("delete_file", {"path": "that file"})
-    registry.execute("delete_file", {"path": "that file"}, confirmation_request=pending.value.request, confirmation_response="yes")
+    registry.execute("delete_file", {"path": "that file"}, confirmation_request=pending.value.request, confirmation_response="CONFIRM DELETE")
     assert not target.exists()
 
 
@@ -72,7 +72,7 @@ def test_read_rename_move_and_delete_update_context(tmp_path: Path):
     assert context.last_modified_file == moved
     with pytest.raises(ConfirmationRequiredError) as pending:
         registry.execute("delete_file", {"path": "moved.txt"})
-    registry.execute("delete_file", {"path": "moved.txt"}, confirmation_request=pending.value.request, confirmation_response="yes")
+    registry.execute("delete_file", {"path": "moved.txt"}, confirmation_request=pending.value.request, confirmation_response="CONFIRM DELETE")
     assert context.last_selected_file is None
 
 
@@ -205,7 +205,8 @@ def test_create_file_physically_verifies_content_and_context(tmp_path: Path):
 
     target = context.workspace_root / "square.py"
     assert result.success is True
-    assert result.data == {"path": str(target), "status": "created", "created": True, "verified": True}
+    assert result.data == {"path": str(target), "status": "created", "created": True, "verified": True,
+                           "bytes_written": target.stat().st_size}
     assert target.exists() and target.is_file()
     assert target.read_text(encoding="utf-8") == content
     assert context.last_created_path == target
@@ -261,8 +262,10 @@ def test_explicit_project_location_updates_shared_base_path(tmp_path: Path):
 
 
 def test_base_path_update_cannot_escape_workspace(tmp_path: Path):
+    from app.filesystem_security import FilesystemBoundaryError
+
     boundary, context = make_context(tmp_path)
-    with pytest.raises(ValueError):
+    with pytest.raises(FilesystemBoundaryError):
         context.set_current_directory(tmp_path.parent)
 
 

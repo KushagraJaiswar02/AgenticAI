@@ -189,3 +189,16 @@ def test_ollama_serializes_concurrent_requests():
     for thread in threads:
         thread.join()
     assert client.maximum == 1
+
+
+def test_provider_counter_includes_ollama_model_fallback(caplog):
+    import logging
+    from app.provider_manager import ProviderManager
+    class MissingModel(Exception):
+        response = SimpleNamespace(status_code=404)
+    client = FakeClient([FakeResponse({}, error=MissingModel()), FakeResponse({'message': {'content': 'fallback'}})])
+    manager = ProviderManager([('ollama', OllamaProvider(settings(), client=client))])
+    with caplog.at_level(logging.INFO):
+        assert manager.generate('debug this code', request_id='turn', request_step=0).text == 'fallback'
+    assert manager.request_counts() == {'ollama': 2}
+    assert sum('llm_request provider=ollama' in record.message for record in caplog.records) == 2

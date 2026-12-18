@@ -1,0 +1,9 @@
+# Remaining browser research limitations
+
+- **Official source selection remains heuristic.** Host suggestions and observed result titles support ranking. There is no maintained publisher directory or guarantee that every domain claiming to be official is authentic.
+- **Semantic verification remains bounded.** Completion requires extracted topic evidence and unique source count, and synthesis URLs must be observed. A complete prose summary can still draw an unsupported inference from cited text. Partial runs avoid this by presenting excerpts and gaps.
+- **Search services and sites can fail externally.** Interstitials, absent result DOM, rate limits, JavaScript changes, cross-origin redirects and access-controlled pages can still prevent inspection. The result reports partial coverage or failure. The browser does not bypass those controls.
+- **Canonical and translation folding is conservative.** Same-origin canonical metadata, locale conventions and exact repeated excerpts cover common cases. Mirrors, altered translations and different publications with identical-looking slugs can need more provenance.
+- **Output formats are intentionally narrow.** Saving accepts an explicit final Markdown basename in the current directory, with exclusive creation and readback. It does not infer an unnamed destination, replace a pre-existing file, or save a report when research coverage is incomplete.
+- **General intent and model performance remain unverified.** Some open-ended phrasing still reaches the general conversational path. The React check used a real browser and public documents with scripted model responses. Arbitrary questions, live cloud model behavior and authenticated sites need their own evidence.
+- **Navigation recovery is narrowly scoped.** The added retry is for the observed Chromium internal error-page interruption before initial request authorization. Other timeouts and denied destinations retain their existing behavior.

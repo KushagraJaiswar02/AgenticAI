@@ -88,6 +88,6 @@ def test_orchestrator_executes_registered_open_url_without_change_directory():
 
     result = Orchestrator(provider, registry).process("Go to https://github.com")
 
-    assert result == "Opened GitHub."
+    assert result == "Opened https://github.com."
     assert audit.records[-1]["tool_name"] == "open_url"
     assert not any(record["tool_name"] == "change_directory" for record in audit.records)

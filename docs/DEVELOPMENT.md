@@ -96,8 +96,7 @@ extracts entities, applies a deterministic confidence threshold, and only
 then constructs a `ToolCall`. Ambiguous requests return no local match.
 
 Provider requests are routed through a request-scoped provider manager. Set
-`LLM_PROVIDER` for the preferred provider and `LLM_PROVIDER_ORDER` for the
-failover chain. Missing optional cloud keys skip those providers; Ollama does
+`LLM_PROVIDER_ORDER` for the preferred provider and failover chain. Missing optional cloud keys skip those providers; Ollama does
 not require a key and is the final local fallback. Configure finite
 `LLM_REQUEST_TIMEOUT`, `OLLAMA_SIMPLE_TIMEOUT`, and
 `OLLAMA_COMPLEX_TIMEOUT` values.

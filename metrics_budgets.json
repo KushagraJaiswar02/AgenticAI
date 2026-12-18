@@ -1,0 +1,9 @@
+{
+  "router": 500,
+  "planner": 4000,
+  "classifier": 500,
+  "summarizer": 4000,
+  "tool_followup": 4000,
+  "other": 4000,
+  "health_check": 500
+}

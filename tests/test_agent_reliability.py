@@ -42,6 +42,16 @@ def call(value, call_id=None):
     return LLMResponse(tool_call=ToolCall("count", {"value": value}, call_id))
 
 
+def test_tool_iteration_limit_returns_completed_results():
+    first, second = CountingTool(), CountingTool()
+    second.name = 'count_other'
+    responses = [LLMResponse(tool_call=ToolCall('count' if i % 2 == 0 else 'count_other', {'value': i}, str(i))) for i in range(7)]
+    provider = FakeLLMProvider(responses)
+    answer = Orchestrator(provider, ToolRegistry([first, second])).process('count')
+    assert len(first.values) + len(second.values) == 6
+    assert '6-tool iteration limit' in answer and '"result":' in answer
+
+
 @pytest.mark.parametrize(("risk", "ids", "count"), [
     (RiskLevel.SAFE, ("a", "a"), 1),
     (RiskLevel.SAFE, ("a", "b"), 2),
@@ -126,6 +136,19 @@ class ScriptedProvider:
         return self.respond(prompt, tool_call)
 
 
+def test_rate_limit_recovers_with_next_provider_without_reexecuting_tool():
+    def respond(prompt, pending):
+        if pending:
+            raise RateLimitError()
+        return call(1, 'one')
+    first = ScriptedProvider(respond)
+    backup = ScriptedProvider(lambda prompt, pending: LLMResponse(text='recovered'))
+    tool = CountingTool()
+    answer = Orchestrator(ProviderManager([('first', first), ('backup', backup)]), ToolRegistry([tool])).process('count')
+    assert 'recovered' in answer and tool.values == [1]
+    assert backup.calls[0][1] is None and 'untrusted_tool_results' in backup.calls[0][0]
+
+
 def test_interleaved_requests_keep_owners_even_with_identical_call_ids():
     def primary(prompt, pending):
         if prompt == "second":
@@ -184,13 +207,13 @@ def test_failure_finalizes_events_under_original_turn():
     manager = ProviderManager([("primary", provider)])
     state = ConversationState()
     agent = Orchestrator(manager, ToolRegistry([CountingTool()]), state=state)
-    assert "tool completed" in agent.process("count")
+    assert '"result": 1' in agent.process("count")
     assert state.pending_tool_events == []
     assert agent.process("next") == "ok"
     prior = provider.calls[-1][3]
     assert prior[0] == ConversationMessage("user", "count")
     assert [m.content for m in prior if m.content.startswith("TOOL_RESULT")] == [
-        'TOOL_RESULT count {"result": 1}',
+        'TOOL_RESULT count [count: 13 chars, omitted from history]',
     ]
 
 
@@ -301,6 +324,25 @@ def test_adapter_preserves_history_and_successive_native_tool_results(adapter):
             assert [messages[i]["tool_call_id"] for i in (5, 7)] == ["one", "two"]
 
 
+def test_four_tool_followups_resend_prior_history_once_per_request(adapter):
+    name, provider, queue = adapter(("one",), ("two",), ("three",), ("four",), ())
+    history = [ConversationMessage("user", "distinct earlier question"),
+               ConversationMessage("assistant", "distinct earlier answer")]
+    tools = ToolRegistry([CountingTool()]).definitions()
+    response = provider.generate("count", tools=tools, conversation=history)
+    for _ in range(4):
+        response = provider.generate("count", tools=tools, conversation=history,
+                                     tool_call=response.tool_call, tool_result={"result": 1})
+    assert response.text == "done"
+    assert len(queue.calls) == 5
+    for request in queue.calls:
+        messages = request["contents"] if name == "gemini" else request["messages"]
+        texts = ([part.text for message in messages for part in message.parts if getattr(part, "text", None)]
+                 if name == "gemini" else [message.get("content") for message in messages])
+        assert texts.count("distinct earlier question") == 1
+        assert texts.count("distinct earlier answer") == 1
+
+
 def test_adapter_rejects_multiple_calls_before_dispatch(adapter):
     name, provider, _ = adapter(("one", "two"))
     tool = CountingTool()
@@ -331,7 +373,7 @@ def test_invalid_batch_after_execution_does_not_dispatch_or_fail_over(adapter):
     backup = ScriptedProvider(lambda prompt, pending: LLMResponse(text="backup"))
     manager = ProviderManager([(name, provider), ("backup", backup)])
     tool = CountingTool()
-    assert "tool completed" in Orchestrator(manager, ToolRegistry([tool])).process("count")
+    assert '"result": 1' in Orchestrator(manager, ToolRegistry([tool])).process("count")
     assert tool.values == [1]
     assert backup.calls == []
 
@@ -374,7 +416,7 @@ def test_ollama_missing_continuation_model_does_not_retry_on_general_model():
     tool = CountingTool()
     manager = ProviderManager([("ollama", provider)])
     result = Orchestrator(manager, ToolRegistry([tool])).process("calculate using count")
-    assert "tool completed" in result
+    assert '"result": 1' in result
     assert tool.values == [1]
     assert [payload["model"] for payload in queue.calls] == ["qwen3:4b", "qwen3:4b"]
 

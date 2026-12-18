@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from app.browser_security import (
     BlockedBrowserDestination, InvalidBrowserURL, safe_browser_title, safe_browser_url, validate_browser_url,
 )
+from app.research_support import COMMAND_REQUIREMENTS, command_support
 
 
 DEFAULT_CONTENT_CHARS = 4000
@@ -26,6 +27,19 @@ READ_PAGE = r"""({maxChars, targeted, discoverLinks, scanOffset, maxScanOffset, 
     }
     const rawTitle = document.title;
     const title = rawTitle.length <= 512 ? rawTitle : null;
+    if (searchSelector) {
+        const results = [];
+        for (const anchor of document.querySelectorAll(searchSelector)) {
+            if (results.length >= 40) break;
+            if (!anchor.href || anchor.href.length > 2048 || !anchor.getClientRects().length) continue;
+            const label = (anchor.querySelector('h3') || anchor).innerText.trim().slice(0, 160);
+            if (!label) continue;
+            const card = anchor.closest('article,[data-testid="result"],.result,.g,.MjjYud');
+            const summary = card?.querySelector('[data-result="snippet"],[data-testid="result-snippet"],.result__snippet,.VwiC3b');
+            results.push([anchor.href, label, summary?.innerText.trim().slice(0, 240) || '']);
+        }
+        return {url, title, content: '', truncated: false, links: results};
+    }
     const root = document.documentElement;
     if (!root) return {url, title, content: '', truncated: false};
 
@@ -153,7 +167,8 @@ READ_PAGE = r"""({maxChars, targeted, discoverLinks, scanOffset, maxScanOffset, 
         const nearby = [before, after].filter(Boolean).join(' ');
         return [href, link.text, [heading, nearby].filter(Boolean).join(' ')];
     });
-    return {url, title, content: parts.join(' '), truncated, scanTruncated, nextScanOffset, sections, links: candidates};
+    const canonicalUrl = document.querySelector('link[rel="canonical"]')?.href;
+    return {url, title, canonicalUrl, content: parts.join(' '), truncated, scanTruncated, nextScanOffset, sections, links: candidates};
 }"""
 
 
@@ -185,7 +200,7 @@ def _terms(text: str) -> set[str]:
 
 
 def select_page_sections(
-    sections: list[dict], topics: list[str], max_chars: int,
+    sections: list[dict], topics: list[str], max_chars: int, *, evidence_window: bool = False,
 ) -> tuple[str, list[dict], list[str], bool]:
     """Prefer heading matches and their subsections, then nearby body text."""
     headings = [" ".join(section["heading"]) for section in sections]
@@ -206,13 +221,43 @@ def select_page_sections(
     selected: list[tuple[dict, int]] = []
     missing = []
     for topic in topics:
+        command = topic.casefold()
+        if evidence_window and command in COMMAND_REQUIREMENTS:
+            # Command labels and identical words in another command's options do not explain behavior.
+            candidates = []
+            for heading, group in zip(headings, blocks):
+                for position, (kind, text, prose) in enumerate(group):
+                    if not prose:
+                        continue
+                    previous = group[position - 1][1] if position else ""
+                    for passage in (text, previous + "\n" + text):
+                        passage = sanitize_page_text(passage).strip()
+                        if len(passage) <= 1000 and command_support(command, passage):
+                            score = (not bool(re.search(r"merge commits?|combined diff", passage, re.I)),
+                                     heading.casefold() == "description", passage == text)
+                            candidates.append((score, passage, heading))
+            if candidates:
+                _, passage, heading = max(candidates, key=lambda row: row[0])
+                if passage not in excerpts:
+                    excerpts.append(passage)
+                selected.append(({"topic": topic, "heading": sanitize_page_text(heading)[:160],
+                                  "match": "text"}, excerpts.index(passage)))
+            else:
+                missing.append(topic)
+            continue
         terms = _terms(topic)
         phrase = topic.strip("'\"").casefold()
+        identifiers = set(re.findall(r"\b(?:[A-Z]|\d+)\b", topic))
+        identifiers = {item.casefold() for item in identifiers}
+
+        def has_identifiers(text: str) -> bool:
+            return not identifiers or identifiers <= set(re.findall(r"\b\w+\b", text.casefold()))
+
         focal_blocks = [
             max(
                 range(len(group)),
                 key=lambda i: (
-                    len(terms & block_terms[index][i]),
+                    len(terms & block_terms[index][i]) if has_identifiers(group[i][1]) else 0,
                     phrase in group[i][1].casefold(),
                     group[i][0] != "code",
                 ),
@@ -224,9 +269,14 @@ def select_page_sections(
         for index, heading in enumerate(heading_terms):
             overlap = len(terms & heading)
             focal = focal_blocks[index]
-            body_overlap = len(terms & block_terms[index][focal]) if focal is not None else 0
+            body_overlap = (
+                len(terms & block_terms[index][focal])
+                if focal is not None and has_identifiers(blocks[index][focal][1]) else 0
+            )
+            minimum_overlap = max(1, (2 * len(terms) + 2) // 3)
             strong_heading = bool(
-                overlap and (overlap == len(terms) or overlap >= 2)
+                overlap >= minimum_overlap
+                and has_identifiers(headings[index])
                 and any(prose for group in blocks[index:section_ends[index]] for _, _, prose in group)
             )
             body_exact = focal is not None and phrase in blocks[index][focal][1].casefold()
@@ -238,9 +288,16 @@ def select_page_sections(
         heading_match = scores[index][0]
         match_kind = "heading" if heading_match else "text"
         if heading_match:
-            excerpt = "\n\n".join(
-                _format_section(headings[i], blocks[i]) for i in range(index, section_ends[index])
-            )
+            if evidence_window:
+                prose = [block for group in blocks[index:section_ends[index]] for block in group if block[2]]
+                relevant = sorted(prose, key=lambda block: len(terms & _terms(block[1])), reverse=True)
+                opening = [*dict.fromkeys(prose[:1] + relevant[:2])]
+                excerpt = _format_section(headings[index], [(kind, _complete_window(text, 0, 650), is_prose)
+                                                            for kind, text, is_prose in opening])
+            else:
+                excerpt = "\n\n".join(
+                    _format_section(headings[i], blocks[i]) for i in range(index, section_ends[index])
+                )
         else:
             focal = focal_blocks[index]
             kind, text, prose = blocks[index][focal]
@@ -251,7 +308,11 @@ def select_page_sections(
             if not match:
                 match = next((word for word in re.finditer(r"[^\W_]{3,}", text) if _terms(word.group()) & terms), None)
             start = max(0, match.start() - 100) if match else 0
-            surrounding = [(kind, text[start:], prose), *blocks[index][focal + 1:focal + 2]]
+            if evidence_window:
+                surrounding = [(kind, _complete_window(text, match.start() if match else 0, 850), prose)]
+                surrounding.extend((k, _complete_window(t, 0, 450), p) for k, t, p in blocks[index][focal + 1:focal + 2])
+            else:
+                surrounding = [(kind, text[start:], prose), *blocks[index][focal + 1:focal + 2]]
             excerpt = _format_section(headings[index], surrounding)
         excerpt = sanitize_page_text(excerpt)
         if excerpt not in excerpts:
@@ -267,12 +328,20 @@ def select_page_sections(
         pieces[index] = excerpts[index][:budget // (len(excerpts) - remaining + 1)].rstrip()
         budget -= len(pieces[index])
     matches = []
+    starts = {}
+    offset = 0
+    for index, piece in enumerate(pieces):
+        if piece:
+            starts[index] = offset
+            offset += len(piece) + 2
     for match, index in selected:
         if not pieces[index]:
             missing.append(match["topic"])
             continue
         if len(pieces[index]) < len(excerpts[index]):
             match["truncated"] = True
+        if evidence_window:
+            match.update(start=starts[index], end=starts[index] + len(pieces[index]))
         matches.append(match)
     return "\n\n".join(filter(None, pieces)), matches, missing, pieces != excerpts
 
@@ -281,6 +350,16 @@ def _format_section(heading: str, blocks: list[tuple[str, str, bool]]) -> str:
     lines = [heading] if heading else []
     lines.extend(f"- {text}" if kind == "list" else text for kind, text, _ in blocks if text)
     return "\n".join(lines)
+
+
+def _complete_window(text: str, focus: int, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    sentences = list(re.finditer(r"[^.!?]*[.!?](?=\s|$)", text))
+    starts = [item.start() for item in sentences if item.start() <= focus]
+    start = starts[-1] if starts else 0
+    ends = [item.end() for item in sentences if focus < item.end() <= start + limit]
+    return text[start:ends[-1]].strip() if ends else ""
 
 
 def _section_block(item: dict) -> tuple[str, str, bool]:
@@ -338,11 +417,11 @@ def search_result_sources(
     """Accept only observed public result destinations from a verified search page."""
     origin = urlsplit(search_url).netloc
     sources: dict[str, dict[str, str]] = {}
-    for href, label, *_ in candidates:
+    for href, label, *snippets in candidates:
         try:
             validate_browser_url(href)
             parsed = urlsplit(href)
-            if engine == "duckduckgo" and parsed.netloc in {origin, "duckduckgo.com"} and parsed.path == "/l/":
+            if engine.startswith("duckduckgo") and parsed.netloc in {origin, "duckduckgo.com"} and parsed.path == "/l/":
                 href = parse_qs(parsed.query).get("uddg", [""])[0]
             elif engine == "google" and parsed.netloc == origin and parsed.path == "/url":
                 params = parse_qs(parsed.query)
@@ -351,9 +430,21 @@ def search_result_sources(
             target = urlsplit(href)
         except (BlockedBrowserDestination, InvalidBrowserURL):
             continue
-        if target.netloc == origin or target.query:
+        if target.netloc == origin or target.query or is_search_host(target.hostname):
             continue
         label = sanitize_page_text(safe_browser_title(search_url, label) or "")[:160]
         url = safe_browser_url(href)
-        sources.setdefault(url, {"url": url, "text": label})
+        row = {"url": url, "text": label}
+        if snippets and snippets[0]:
+            snippet = sanitize_page_text(safe_browser_title(search_url, snippets[0]) or "")[:240]
+            if snippet:
+                row.update(snippet=snippet, context=snippet)
+        sources.setdefault(url, row)
     return list(sources.values())[:12]
+
+
+def is_search_host(host: str | None) -> bool:
+    return bool(re.search(
+        r"(?:^|\.)(?:duckduckgo\.com|bing\.com|search\.yahoo\.com|google\.[a-z]{2,6}(?:\.[a-z]{2})?)$",
+        host or "", re.I,
+    ))

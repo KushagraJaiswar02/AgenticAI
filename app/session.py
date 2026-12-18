@@ -3,18 +3,34 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
+import time
+import uuid
+import os
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from datetime import datetime
 
 from app.confirmation import ConfirmationRequest
+from app.entity_context import EntityIndex
 from app.filesystem_context import FilesystemContext
 from app.browser_context import BrowserContext
 from app.browser_security import BROWSER_TOOL_NAMES
 from app.llm import ConversationMessage, ToolCall
 from app.path_resolver import PathResolver
 from app.youtube_identity import YOUTUBE_TOOLS
+from app.youtube.state import YouTubeState
+from app.tool_result_compaction import compact_tool_result
+
+YOUTUBE_SESSION_TOOLS = YOUTUBE_TOOLS | {"youtube_open_channel", "youtube_channel_latest_video", "youtube_list_playlists", "youtube_play", "youtube_status", "youtube_pause", "youtube_resume", "youtube_seek", "youtube_video_details"}
+YOUTUBE_SESSION_TOOLS |= {'youtube_like', 'youtube_dislike', 'youtube_clear_rating'}
+YOUTUBE_SESSION_TOOLS |= {'youtube_discover'}
+HISTORY_TOKEN_BUDGET = 6000
+# Conservative calibration: observed actual/estimate reached 1.016 in sampled Gemini calls.
+HISTORY_ESTIMATE_FACTOR = 1.05
 
 
 @dataclass
@@ -25,14 +41,88 @@ class PendingConfirmation:
 
 
 @dataclass
+class PendingClarification:
+    original_request: str
+    intent: str
+    action: str
+    arguments: dict[str, Any]
+    missing_slot: str
+    candidates: list[dict[str, str]]
+    request_id: str
+    conversation_id: str
+    created_at: float = field(default_factory=time.time)
+    status: str = "awaiting_user"
+    question_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+    @property
+    def options(self):
+        return self.candidates
+
+    @property
+    def owning_tool(self):
+        return self.action
+
+
+def resolve_clarification(answer: str, candidates: list[dict[str, str]]) -> tuple[str, dict[str, str] | None]:
+    text = " ".join(answer.casefold().split()).strip(" .,!?")
+    text = __import__("re").sub(r"\bepisode one\b", "episode 1", text)
+    words = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
+    match = __import__("re").search(r"\b(\d+|first|1st|second|2nd|third|3rd|fourth|4th)\b", text)
+    if match:
+        n = int(match[1]) if match[1].isdigit() else words[match[1]]
+        if 1 <= n <= len(candidates):
+            return "ordinal", candidates[n - 1]
+    tokens = set(__import__("re").findall(r"[\w]+", text)) - {"the", "one", "video", "session", "please", "in", "on", "choose", "select", "that"}
+    scored = []
+    for candidate in candidates:
+        aliases = [candidate.get("id", ""), candidate.get("label", ""), candidate.get("app", "")]
+        aliases = [__import__("re").sub(r"\bepisode one\b", "episode 1", str(a).casefold()) for a in aliases if a]
+        exact = any(text == a for a in aliases)
+        meaningful = set().union(*(set(__import__("re").findall(r"[\w]+", a)) for a in aliases))
+        overlap = len(tokens & meaningful)
+        if exact or (tokens and tokens <= meaningful):
+            scored.append((100 if exact else overlap, candidate))
+    if not scored:
+        return "no_match", None
+    highest = max(x[0] for x in scored)
+    matches = [candidate for score, candidate in scored if score == highest]
+    return ("exact" if highest == 100 else "partial", matches[0]) if len(matches) == 1 else ("ambiguous", None)
+
+
+@dataclass
 class ConversationState:
     filesystem_context: FilesystemContext | None = None
     browser_context: BrowserContext | None = None
-    history: list[tuple[str, str]] = field(default_factory=list)
+    youtube: YouTubeState = field(default_factory=YouTubeState)
     message_history: list[ConversationMessage] = field(default_factory=list)
     pending_tool_events: list[ConversationMessage] = field(default_factory=list)
     history_limit: int = 10
     pending_confirmation: PendingConfirmation | None = None
+    conversation_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    pending_clarification: PendingClarification | None = None
+    clarification_timeout_seconds: float = field(default_factory=lambda: float(os.getenv("JARVIS_CLARIFICATION_TIMEOUT_SECONDS", "600")))
+    entity_ttl_seconds: float = 3600
+    entity_max_count: int = 50
+    entity_clock: Callable[[], datetime] | None = field(default=None, repr=False, compare=False)
+    _entity_index: EntityIndex = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._entity_index = EntityIndex(self.conversation_id, ttl_seconds=self.entity_ttl_seconds,
+                                         max_entities=self.entity_max_count, clock=self.entity_clock)
+
+    @property
+    def entities(self) -> EntityIndex:
+        if self._entity_index._owner != self.conversation_id:
+            raise ValueError("conversation identity changed after entity index creation")
+        return self._entity_index
+
+    def clear_entity_context(self) -> None:
+        """Discard entity references without changing pending or operational state."""
+        self._entity_index.clear()
+
+    def close(self) -> None:
+        """End the entity-reference lifecycle; operational resources have their own owners."""
+        self._entity_index.close()
 
     def record_turn(self, user_message: str, assistant_message: str, *, tool_events: list[ConversationMessage] | None = None) -> None:
         events = self.pending_tool_events if tool_events is None else tool_events
@@ -40,47 +130,85 @@ class ConversationState:
                for event in events if event.content.startswith("TOOL_CALL ")):
             user_message = "[Browser request omitted from history]"
             assistant_message = "[Browser response omitted from history]"
-        if any(event.content.split(" ", 2)[1] in YOUTUBE_TOOLS
+        if any(event.content.split(" ", 2)[1] in YOUTUBE_SESSION_TOOLS
                for event in events if event.content.startswith("TOOL_CALL ")):
             user_message = "[YouTube request omitted from history]"
             assistant_message = "[YouTube response omitted from history]"
-        self.history.append((user_message, assistant_message))
+        self.message_history[:] = self._stub_tool_results(self.message_history, keep_ambiguous=False)
         self.message_history.append(ConversationMessage("user", user_message))
-        self.message_history.extend(events)
+        self.message_history.extend(self._stub_tool_results(events, keep_ambiguous=True))
         events.clear()
         self.message_history.append(ConversationMessage("assistant", assistant_message))
-        if len(self.history) > 50:
-            del self.history[:-50]
         self._trim_message_history()
 
-    def record_tool_call(self, tool_name: str, arguments: dict[str, Any], *, events: list[ConversationMessage] | None = None) -> None:
+    def record_tool_call(self, tool_name: str, arguments: dict[str, Any], *, events: list[ConversationMessage] | None = None, call_id: str | None = None) -> None:
         target = self.pending_tool_events if events is None else events
-        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS:
+        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_SESSION_TOOLS:
             arguments = {"redacted": True}
-        target.append(ConversationMessage("assistant", f"TOOL_CALL {tool_name} {json.dumps(arguments, sort_keys=True, default=str)}"))
+        target.append(ConversationMessage("assistant", f"TOOL_CALL {tool_name} {json.dumps(arguments, sort_keys=True, default=str)}", call_id))
 
-    def record_tool_result(self, tool_name: str, result: dict[str, Any], *, events: list[ConversationMessage] | None = None) -> None:
+    def record_tool_result(self, tool_name: str, result: dict[str, Any], *, events: list[ConversationMessage] | None = None, call_id: str | None = None) -> None:
         target = self.pending_tool_events if events is None else events
-        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_TOOLS:
+        result = compact_tool_result(tool_name, result)
+        if tool_name in BROWSER_TOOL_NAMES | YOUTUBE_SESSION_TOOLS:
             data = result.get("result")
             data = data if isinstance(data, dict) else result
             result = {key: data[key] for key in ("status", "http_status") if key in data}
             if "success" in data:
                 result["success"] = data["success"]
-        target.append(ConversationMessage("assistant", f"TOOL_RESULT {tool_name} {json.dumps(result, sort_keys=True, default=str)}"))
+        target.append(ConversationMessage("assistant", f"TOOL_RESULT {tool_name} {json.dumps(result, sort_keys=True, default=str)}", call_id))
 
     def recent_messages(self, max_turns: int | None = None) -> list[ConversationMessage]:
         """Return bounded prior dialogue plus factual tool events in order."""
         limit = max_turns if max_turns is not None else self.history_limit
-        if self.message_history:
-            return list(self.message_history[-(limit * 2):])
-        turns = self.history[-limit:]
-        return [message for user_message, assistant_message in turns for message in (
-            ConversationMessage("user", user_message), ConversationMessage("assistant", assistant_message)
-        )]
+        if limit <= 0:
+            return []
+        return self._bounded_history(self._stub_tool_results(self.message_history), limit * 2)
+
+    @staticmethod
+    def _stub_tool_results(messages: list[ConversationMessage], *, keep_ambiguous: bool = True) -> list[ConversationMessage]:
+        output = []
+        last_args: dict[str, Any] = {}
+        for message in messages:
+            if message.content.startswith('TOOL_CALL '):
+                try:
+                    last_args = json.loads(message.content.split(' ', 2)[2])
+                except (ValueError, IndexError):
+                    last_args = {}
+            if message.content.startswith('TOOL_RESULT '):
+                _, name, *parts = message.content.split(' ', 2)
+                content = parts[0] if parts else ''
+                if keep_ambiguous and name == 'read_file':
+                    try:
+                        data = json.loads(content)
+                        if data.get('status') == 'ambiguous' or (isinstance(data.get('result'), dict) and data['result'].get('status') == 'ambiguous'):
+                            output.append(message)
+                            continue
+                    except (ValueError, AttributeError):
+                        pass
+                if not content.startswith('[') or not content.endswith('omitted from history]'):
+                    path = str(last_args.get('path', '')).replace('\\', '/').rsplit('/', 1)[-1]
+                    label = f'{name}({path})' if path else name
+                    message = ConversationMessage(message.role, f'TOOL_RESULT {name} [{label}: {len(content)} chars, omitted from history]', message.call_id)
+            output.append(message)
+        return output
 
     def _trim_message_history(self) -> None:
-        del self.message_history[: max(0, len(self.message_history) - (self.history_limit * 2))]
+        self.message_history[:] = self._bounded_history(self._stub_tool_results(self.message_history), self.history_limit * 2)
+
+    @staticmethod
+    def _bounded_history(messages: list[ConversationMessage], message_limit: int) -> list[ConversationMessage]:
+        exchanges: list[list[ConversationMessage]] = []
+        for message in messages:
+            if message.role == 'user' or not exchanges:
+                exchanges.append([])
+            exchanges[-1].append(message)
+        def cost() -> int:
+            encoded = json.dumps([{'role': m.role, 'content': m.content} for group in exchanges for m in group], ensure_ascii=False)
+            return math.ceil(len(encoded) / 4 * HISTORY_ESTIMATE_FACTOR)
+        while exchanges and (sum(map(len, exchanges)) > message_limit or cost() > HISTORY_TOKEN_BUDGET):
+            exchanges.pop(0)
+        return [message for exchange in exchanges for message in exchange]
 
     def prepare_tool_call(self, tool_call: ToolCall, user_message: str) -> ToolCall:
         """Preserve explicit turn arguments and resolve pronoun targets structurally."""
@@ -101,16 +229,32 @@ class ConversationState:
             if self._mentions_recent_file(lowered):
                 arguments["path"] = "file we just created"
             else:
-                target = self._target_after(tokens, {"to", "in", "into"})
+                target = self._target_after(tokens, {"to", "in", "into"}, skip_numeric_range=True)
             if not self._mentions_recent_file(lowered) and target:
                 arguments["path"] = target
             elif arguments.get("path") == arguments.get("content"):
                 arguments["path"] = "it"
         elif tool_call.name in {"read_file", "delete_file", "list_directory"}:
-            target = self._target_after(tokens, {"to", "in", "from"})
+            target_tokens = tokens
+            if tool_call.name == "read_file":
+                target_tokens = tokens[lowered.index("read") + 1:] if "read" in lowered else []
+            target = self._target_after(target_tokens, {"to", "in", "from"})
             path = arguments.get("path")
-            pronoun = any(token in {"it", "this", "that"} for token in lowered)
-            if pronoun:
+            pronoun = any(
+                token == "it" or (
+                    token in {"this", "that"}
+                    and (index == len(lowered) - 1 or lowered[index + 1] in {"file", "folder", "directory"})
+                )
+                for index, token in enumerate(lowered)
+            )
+            if tool_call.name == "list_directory" and any(
+                f"{word} {noun}" in " ".join(lowered) for word in ("this", "that") for noun in ("folder", "directory")
+            ):
+                arguments["path"] = "this folder"
+            elif tool_call.name == "list_directory" and "this project" in " ".join(lowered):
+                if path in {"it", "this", "that", "this project"}:
+                    arguments.pop("path")
+            elif pronoun:
                 arguments["path"] = "it"
             elif not path and target:
                 arguments["path"] = target
@@ -119,12 +263,13 @@ class ConversationState:
         elif tool_call.name == "search_files":
             explicit_location = self._target_after(tokens, {"in", "inside", "under", "at"})
             if explicit_location:
+                explicit_location = re.sub(r"^(?P<location>(?:my |the |current )?workspace)\s+(?:that|which)\b.*", r"\g<location>", explicit_location, flags=re.I)
                 arguments["root"] = explicit_location
             elif self.filesystem_context is not None:
                 arguments["root"] = str(self.filesystem_context.search_root())
         elif tool_call.name == "change_directory":
             target = self._target_after(tokens, {"to", "inside", "in", "into"})
-            if target:
+            if target and not (arguments.get("location") or arguments.get("path")):
                 arguments["location"] = target.removesuffix(" folder").removesuffix(" directory")
         elif tool_call.name in {"rename_file", "move_file"}:
             destination = self._target_after(tokens, {"to", "into"})
@@ -222,11 +367,14 @@ class ConversationState:
         return values
 
     @staticmethod
-    def _target_after(tokens: list[str], prepositions: set[str]) -> str | None:
+    def _target_after(tokens: list[str], prepositions: set[str], *, skip_numeric_range: bool = False) -> str | None:
         lowered = [token.lower() for token in tokens]
         wanted = {item.lower() for item in prepositions}
         for index, token in enumerate(lowered):
             if token in wanted and index + 1 < len(tokens):
+                if (skip_numeric_range and token == "to" and index > 0
+                        and tokens[index - 1].isdecimal() and tokens[index + 1].isdecimal()):
+                    continue
                 target = tokens[index + 1:]
                 while target and target[0].lower() in {"the", "file", "folder", "directory"}:
                     target.pop(0)

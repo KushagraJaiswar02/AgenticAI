@@ -1,0 +1,11 @@
+# Implementation report
+
+The turn assessment is created in [Orchestrator.process](../../app/orchestrator.py) and follows the turn through routing, provider instructions, staged research, completion metrics, and file verification. [TaskAssessment](../../app/answer_depth.py) records the category, intended outcome, answer depth and format, scope, investigation and evidence standards, required tools, verification and completion criteria.
+
+Straightforward factual and conceptual explanations go through the text path without browser tooling. Technical comparisons can ask for examples, reasoning and trade-offs without expanding the investigation. An audit uses the existing filesystem and provider loop. A high-stakes indexing or checkout design can enter the browser path with initial scopes and dependencies even if the prompt does not enumerate them.
+
+[Browser research](../../app/browser_research.py) incorporates the assessment into planner input and the synthesis packet. The existing stage engine maintains article, search, extraction and iteration ceilings. It preserves capacity for later stages before weighting extra work, selects search engines based on recent outcomes within the request, and has a collection deadline that leaves time for finalization under the original wall-clock ceiling. The existing checkpoint file retains eligible findings. Older snapshots are invalidated by the evidence schema change.
+
+[Evidence checks](../../app/research_support.py) distinguish contextual and direct support, label known source types, and protect against clipped fragments and unrelated reuse. [Synthesis](../../app/research_synthesis.py) accepts a passage index or an exact quote and can render separately labeled technical interpretations and hypothetical failure scenarios. Analyses require inspected premises and do not confer source coverage. [Completion evaluation](../../app/orchestrator.py) uses research coverage, mandatory sections, analysis gaps and actual file receipts. It also checks ordinary requested artifacts through an independently dispatched readback under the existing registry policy.
+
+No global research ceiling was raised. No new shell, browser, network or filesystem capability was added. External actions still pass through the existing policies. Source excerpts and model output remain data.

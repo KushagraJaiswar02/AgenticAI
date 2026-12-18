@@ -7,7 +7,7 @@ from importlib.metadata import version
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from app.browser_navigation import BrowserNavigation, NavigationDenied
+from app.browser_navigation import BrowserNavigation, NavigationDenied, active_browser_request
 from app.browser_observation import (
     MAX_SCAN_OFFSET, READ_PAGE, research_links, sanitize_page_text, search_result_sources, select_page_sections,
 )
@@ -123,34 +123,55 @@ class PlaywrightBrowserBackend:
                     continue
 
     def navigate(self, url: str) -> tuple[str, str | None]:
-        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+        from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 
+        self.last_navigation_http_status = None
         validate_browser_url(url)
         if self._page is None:
             raise RuntimeError("No browser page is currently available")
         guard = self._navigation
         if guard is None:
             raise NavigationDenied("Browser navigation authorization is unavailable")
-        guard.begin(url, active_research.get())
-        succeeded = False
-        try:
-            response = self._page.goto(
-                url, wait_until="domcontentloaded",
-                **({"timeout": research_timeout(30) * 1000} if active_research.get() else {}),
-            )
-            succeeded = True
-        except Exception as exc:
-            if guard.failure is not None:
-                raise guard.failure from exc
-            if isinstance(exc, PlaywrightTimeoutError):
-                guard.stop_loading()
-                raise BrowserNavigationTimeout() from exc
-            raise
-        except BaseException:
-            self.close()
-            raise
-        finally:
-            guard.end(succeeded=succeeded)
+        for attempt in range(2):
+            guard.begin(url, active_research.get())
+            succeeded = False
+            try:
+                response = self._page.goto(
+                    url, wait_until="domcontentloaded",
+                    **({"timeout": research_timeout(30) * 1000} if active_research.get() else {}),
+                )
+                self.last_navigation_http_status = response.status if response is not None else None
+                succeeded = True
+                break
+            except Exception as exc:
+                if guard.failure is not None:
+                    failure = guard.failure
+                    if isinstance(failure, NavigationDenied) and "ERR_BLOCKED_BY_CLIENT" in str(exc):
+                        # A late internal error-page commit can interrupt the next
+                        # explicit navigation. Revoke the grant before it settles.
+                        guard.end(succeeded=False)
+                        try:
+                            self._page.wait_for_url(
+                                "chrome-error://chromewebdata/", wait_until="commit",
+                                timeout=research_timeout(0.2) * 1000,
+                            )
+                        except (PlaywrightError, ResearchLimitReached):
+                            pass
+                    raise failure from exc
+                if (
+                    attempt == 0 and guard.initial_request_pending and isinstance(exc, PlaywrightError)
+                    and 'interrupted by another navigation to "chrome-error://chromewebdata/"' in str(exc)
+                ):
+                    continue
+                if isinstance(exc, PlaywrightTimeoutError):
+                    guard.stop_loading()
+                    raise BrowserNavigationTimeout() from exc
+                raise
+            except BaseException:
+                self.close()
+                raise
+            finally:
+                guard.end(succeeded=succeeded)
         if response is not None and response.status >= 400:
             raise BrowserHTTPError(response.status, getattr(response, "url", None))
         return self.current_url(), self.current_title()
@@ -260,6 +281,17 @@ class BrowserContext:
             return {"status": "invalid_url", "error": "URL must be a valid absolute HTTP or HTTPS URL without credentials"}
         except BlockedBrowserDestination:
             return {"status": "blocked_destination", "error": "Browser destinations must use public unicast addresses"}
+        domain = urlsplit(url).hostname
+        request = active_browser_request.get()
+        def challenge(status: int | None) -> dict[str, Any]:
+            message = (f"Site {domain} denied access (HTTP 403)." if status == 403 else
+                       f"Site {domain} rate-limited or challenged the request (HTTP {status if status is not None else 'unknown'}).")
+            if request is not None:
+                request.challenged_domains[domain] = (message, status)
+            return {"status": "http_error" if status is not None and status >= 400 else "challenged", "error": message, "http_status": status, "requested_url": safe_browser_url(url)}
+        if request is not None and domain in request.challenged_domains:
+            message, status = request.challenged_domains[domain]
+            return {"status": "challenged", "error": message, "http_status": status, "requested_url": safe_browser_url(url)}
         if not self.has_running_browser():
             return {"status": "failed", "error": "No controlled browser is currently running"}
         try:
@@ -269,6 +301,14 @@ class BrowserContext:
         except BrowserHTTPError as exc:
             page = self.current_page()
             self._last_navigation_failure = _NavigationFailure(url, exc.url, exc.status)
+            if exc.status in (403, 429) or (page.get("title") or "").strip().casefold() == "just a moment...":
+                result = challenge(exc.status)
+                response_url = safe_browser_url(exc.url) if exc.url else page.get("url")
+                if response_url:
+                    result["url"] = response_url
+                    if page.get("url") == response_url:
+                        result["title"] = page.get("title")
+                return result
             response_url = safe_browser_url(exc.url) if exc.url else page.get("url")
             metadata = {"url": response_url} if response_url else {}
             if response_url and page.get("url") == response_url:
@@ -292,13 +332,19 @@ class BrowserContext:
             return {"status": "failed", "error": "Navigation failed or the destination was blocked"}
         self.current_url = safe_browser_url(current_url)
         self.current_title = safe_browser_title(current_url, current_title)
+        status = getattr(self._backend, "last_navigation_http_status", None)
+        if status in (403, 429) or (current_title or "").strip().casefold() == "just a moment...":
+            return challenge(status if type(status) is int else None)
         self.last_opened_url = self.current_url
-        return {"status": "navigated", "url": self.current_url, "title": self.current_title}
+        result = {"status": "navigated", "url": self.current_url, "title": self.current_title}
+        if status is not None:
+            result["http_status"] = status
+        return result
 
     def discover_search_sources(self, engine: str, expected_url: str) -> list[dict[str, str]]:
         """Read result anchors only while the controlled page is on the requested search endpoint."""
         expected = urlsplit(expected_url)
-        selector = 'a[data-testid="result-title-a"],a.result__a' if engine == "duckduckgo" else "a:has(h3)"
+        selector = 'a[data-testid="result-title-a"],a.result__a' if engine.startswith("duckduckgo") else "a:has(h3)"
         try:
             snapshot = self._backend.read_page(1, 500, discover_links=True, search_selector=selector)
             actual = urlsplit(snapshot["url"])
@@ -351,8 +397,20 @@ class BrowserContext:
             truncated = bool(snapshot["truncated"]) or len(content) > max_chars
             metadata = {}
             if topics:
+                canonical_url = snapshot.get("canonicalUrl")
+                if canonical_url:
+                    try:
+                        validate_browser_url(canonical_url)
+                        canonical = urlsplit(canonical_url)
+                        current = urlsplit(raw_url)
+                        if (canonical.scheme, canonical.netloc) == (current.scheme, current.netloc):
+                            metadata["canonical_url"] = safe_browser_url(canonical_url)
+                    except (BlockedBrowserDestination, InvalidBrowserURL):
+                        pass
                 sections = snapshot.get("sections", [])
-                content, matches, missing, clipped = select_page_sections(sections, topics, max_chars)
+                content, matches, missing, clipped = select_page_sections(
+                    sections, topics, max_chars, evidence_window=active_research.get() is not None,
+                )
                 scan_truncated = bool(snapshot.get("scanTruncated"))
                 truncated = clipped or scan_truncated
                 metadata.update(matches=matches, unmatched_topics=missing, scan_truncated=scan_truncated)

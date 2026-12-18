@@ -8,6 +8,7 @@ import logging
 import os
 import operator
 import platform
+import re
 import shutil
 import subprocess
 import time
@@ -15,17 +16,22 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from datetime import date, datetime
+from hashlib import sha256
 from typing import Any, Callable, Iterable
 
 import httpx
+from app import metrics
 from pydantic import BaseModel, ValidationError
 
 from app.errors import ApplicationError
 from app.llm import ToolDefinition
 from app.audit import AuditLogger
+from app.policy import RequestScopeDeniedError, active_authority, uses_network_or_external_app
 from app.confirmation import ConfirmationManager, ConfirmationRequest
+from app.filesystem_security import FilesystemBoundaryError
 from app.research_budget import ResearchLimitReached
 from app.policy import (
+    ConfirmationDeclinedError,
     ConfirmationRequiredError,
     PolicyAction,
     PolicyDeniedError,
@@ -125,11 +131,12 @@ class Tool(ABC):
 class ToolRegistry:
     """Maintain a small set of explicitly registered tools."""
 
-    def __init__(self, tools: Iterable[Tool] | None = None, *, policy_engine: PolicyEngine | None = None, confirmation_manager: ConfirmationManager | None = None, audit_logger: AuditLogger | None = None) -> None:
+    def __init__(self, tools: Iterable[Tool] | None = None, *, policy_engine: PolicyEngine | None = None, confirmation_manager: ConfirmationManager | None = None, audit_logger: AuditLogger | None = None, network_disabled: bool = False) -> None:
         self._tools: dict[str, Tool] = {}
         self.policy_engine = policy_engine or PolicyEngine()
         self.confirmation_manager = confirmation_manager or ConfirmationManager()
         self.audit_logger = audit_logger or AuditLogger()
+        self.network_disabled = network_disabled
         self._logger = logging.getLogger("jarvis.tools")
         if tools:
             for tool in tools:
@@ -153,36 +160,75 @@ class ToolRegistry:
 
     def definitions(self) -> list[ToolDefinition]:
         """Expose the registry's tool schemas to provider-neutral LLM calls."""
-        return [
-            ToolDefinition(
-                name=tool.name,
-                description=tool.description,
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        name: {
-                            "type": value.get("type", "string"),
-                            "description": value.get("description", ""),
-                            **({"items": value["items"]} if "items" in value else {}),
-                        }
-                        for name, value in getattr(tool.input_model, "model_json_schema", lambda: {"properties": {}})().get("properties", {}).items()
-                    },
-                    "required": getattr(tool.input_model, "model_json_schema", lambda: {"required": []})().get("required", []),
-                },
-                risk_level=tool.risk_level.value,
-            )
-            for tool in self._tools.values()
-        ]
+        def schema_for(model):
+            if model is None:
+                return {"type": "object", "properties": {}}
+            schema = model.model_json_schema()
+            def clean(value):
+                if isinstance(value, dict):
+                    return {key: clean(item) for key, item in value.items() if key not in {"title", "default"}}
+                if isinstance(value, list):
+                    return [clean(item) for item in value]
+                return value
+            return clean(schema)
+        return [ToolDefinition(name=tool.name, description=tool.description,
+                               parameters=schema_for(tool.input_model), risk_level=tool.risk_level.value)
+                for tool in self._tools.values()]
 
-    def execute(self, name: str, arguments: dict[str, Any], *, request_id: str | None = None, confirmation_response: str | None = None, confirmation_request: ConfirmationRequest | None = None, provider: str | None = None, completed_actions: set[str] | None = None) -> ToolExecutionResult:
+    def execute(self, name: str, arguments: dict[str, Any], **kwargs) -> ToolExecutionResult:
+        call_id = str(uuid.uuid4())
+        parent = metrics.parent_tool.get()
+        token = metrics.parent_tool.set(call_id)
+        started = time.perf_counter()
+        result = None
+        error = None
+        try:
+            with metrics.timed_phase("tool"):
+                result = self._execute_instrumented(name, arguments, **kwargs)
+            return result
+        except BaseException as exc:
+            error = exc
+            if isinstance(exc, (FilesystemBoundaryError, PolicyDeniedError)) and not hasattr(exc, "tool_name"):
+                exc.tool_name = name
+            raise
+        finally:
+            metrics.parent_tool.reset(token)
+            try:
+                ctx = metrics.task.get()
+                item = dict(type="tool_call", ts=metrics.now(), task_id=ctx["id"] if ctx else None,
+                            tool_call_id=call_id, parent_tool_call_id=parent, tool_name=name,
+                            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                            success=bool(result and result.success), error_type=type(error).__name__ if error else None)
+                data = result.data if result and isinstance(result.data, dict) else {}
+                status = data.get("status")
+                item.update(
+                    result_status=status if status in (
+                        "partial", "created", "written", "moved", "deleted", "opened", "navigated",
+                        "available", "blocked", "timeout", "needs_choice", "ambiguous", "not_found",
+                    ) else None,
+                    http_status=data.get("http_status") if type(data.get("http_status")) is int else None,
+                )
+                if ctx:
+                    ctx["tools"].append(item)
+                metrics.write(item)
+            except Exception:
+                metrics.count_error()
+
+    def _execute_instrumented(self, name: str, arguments: dict[str, Any], *, request_id: str | None = None, confirmation_response: str | None = None, confirmation_request: ConfirmationRequest | None = None, provider: str | None = None, completed_actions: set[str] | None = None) -> ToolExecutionResult:
         """Execute through the sole policy-enforced registry path."""
         tool = self.get(name)
         if tool is None:
             raise UnknownToolError(f"Tool '{name}' is not registered")
-        original_arguments = dict(arguments)
-        if name == "create_file":
-            self._logger.debug("LLM tool arguments: %s", self._safe_filesystem_arguments(original_arguments))
+        if self.network_disabled and uses_network_or_external_app(name):
+            raise PolicyDeniedError("Network and external application tools are disabled")
         arguments = tool.normalize_arguments(arguments)
+        authority = active_authority.get()
+        if authority is not None:
+            reason = authority.denial(name, arguments)
+            if reason:
+                self.audit_logger.record(request_id=request_id, tool_name=name,
+                                         execution_result="denied", reason="outside_request_scope")
+                raise RequestScopeDeniedError(reason)
         replay_key = None
         if completed_actions is not None and tool.risk_level != RiskLevel.SAFE and tool.input_model is not None:
             try:
@@ -198,30 +244,27 @@ class ToolRegistry:
                         execution_result="not_executed", reason="duplicate_action", provider=provider,
                     )
                     raise DuplicateToolActionError(f"The same {name} action already completed in this turn")
-        if name == "create_file":
-            self._logger.debug("Normalized create_file arguments: %s", self._safe_filesystem_arguments(arguments))
-            self._logger.debug("Resolved filesystem target: %s", arguments.get("path"))
         tool.preflight(arguments)
         action_id = request_id or (confirmation_request.action_id if confirmation_request else str(uuid.uuid4()))
         started = time.perf_counter()
         decision = self.policy_engine.evaluate(tool, arguments)
-        if name == "create_file":
-            self._logger.debug("Policy-checked filesystem target: %s", arguments.get("path"))
         confirmation_required = decision.action is PolicyAction.REQUIRE_CONFIRMATION
         confirmation_result: str | None = None
         request = None
         if decision.action is PolicyAction.DENY:
-            self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments=arguments, policy_decision=decision.action.value, confirmation_required=False, confirmation_result=None, execution_result="denied", provider=provider, duration=time.perf_counter() - started)
+            self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments="[REDACTED]", policy_decision=decision.action.value, confirmation_required=False, confirmation_result=None, execution_result="denied", provider=provider, duration=time.perf_counter() - started)
             raise PolicyDeniedError(decision.reason)
         if confirmation_required:
             request = confirmation_request or self.confirmation_manager.create_request(name, arguments, action_id, decision.risk_level, strong=decision.risk_level is RiskLevel.HIGH, prompt=tool.confirmation_prompt(arguments))
-            if confirmation_response is None:
-                self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments=arguments, policy_decision=decision.action.value, confirmation_required=True, confirmation_result="pending", execution_result="not_executed", provider=provider, duration=time.perf_counter() - started)
+            if confirmation_response is None or confirmation_request is None:
+                self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments="[REDACTED]", policy_decision=decision.action.value, confirmation_required=True, confirmation_result="pending", execution_result="not_executed", provider=provider, duration=time.perf_counter() - started)
                 raise ConfirmationRequiredError(request)
             approved = self.confirmation_manager.approve(request, confirmation_response, tool_name=name, arguments=arguments, action_id=action_id, risk_level=decision.risk_level)
             confirmation_result = "approved" if approved else "rejected"
             if not approved:
-                self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments=arguments, policy_decision=decision.action.value, confirmation_required=True, confirmation_result=confirmation_result, execution_result="not_executed", provider=provider, duration=time.perf_counter() - started)
+                self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments="[REDACTED]", policy_decision=decision.action.value, confirmation_required=True, confirmation_result=confirmation_result, execution_result="not_executed", provider=provider, duration=time.perf_counter() - started)
+                if confirmation_response.strip().lower() in {"", "n", "no", "cancel"}:
+                    raise ConfirmationDeclinedError("Cancelled, nothing was changed.")
                 raise PolicyDeniedError("Confirmation was rejected, expired, or did not match this exact action")
         execution_state = "failed"
         navigation_audit = {}
@@ -235,6 +278,26 @@ class ToolRegistry:
             if not isinstance(result, ToolExecutionResult):
                 raise ToolExecutionError(f"Tool '{name}' returned an invalid result structure")
             result = replace(result, tool_name=name)
+            ctx = metrics.task.get()
+            if ctx is not None and result.success and name in {"create_file", "write_file", "read_file"}:
+                data = result.data or {}
+                path = data.get("path")
+                content = data.get("content") if name == "read_file" else arguments.get("content", "")
+                if isinstance(path, str) and isinstance(content, str):
+                    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+                    digest = sha256(normalized.encode()).hexdigest()
+                    if name == "read_file":
+                        ctx.setdefault("verified_reads", {})[path] = digest
+                        headings = list(re.finditer(r"^#{1,6}[ \t]+(.+)$", normalized, re.M))
+                        ctx.setdefault("verified_sections", {})[path] = {
+                            heading[1].strip().casefold() for index, heading in enumerate(headings)
+                            if re.search(r"\w", normalized[heading.end():headings[index + 1].start() if index + 1 < len(headings) else len(normalized)])
+                        }
+                    else:
+                        ctx.setdefault("artifact_writes", {})[path] = digest
+                        ctx.get("verified_reads", {}).pop(path, None)
+            if authority is not None and name == "get_page_content" and result.success:
+                authority.browser_evidence_seen = True
             execution_state = "completed" if result.success else "failed"
             if name in {"open_url", "search_web"} and result.data:
                 status = result.data.get("http_status")
@@ -242,8 +305,21 @@ class ToolRegistry:
                     navigation_audit["http_status"] = status
                 elif result.data.get("status") == "timeout":
                     navigation_audit["reason"] = "navigation_timeout"
+            if name == 'youtube_play' and result.data and isinstance(result.data.get('verification_checks'), dict):
+                checks = result.data['verification_checks']
+                navigation_audit['playback_checks'] = {key: bool(checks.get(key)) for key in ('title', 'channel', 'playing')}
             if result.success and replay_key is not None:
                 completed_actions.add(replay_key)
+            # Side-effect-free registration is scoped to the active conversation.
+            # Never allow an index or adapter failure to change the tool outcome.
+            try:
+                from app.entity_registration import active_conversation, register_outcome
+                state = active_conversation.get()
+                if state is not None:
+                    register_outcome(state, name, arguments, result, execution_state, action_id,
+                                     state.entities._now(), tool)
+            except Exception as exc:
+                self._logger.warning("entity registration failed tool=%s error_type=%s", name, type(exc).__name__)
             return result
         except (ToolExecutionError, ResearchLimitReached):
             raise
@@ -252,11 +328,8 @@ class ToolRegistry:
         except Exception as exc:  # pragma: no cover - defensive fallback
             raise ToolExecutionError(f"Tool '{name}' failed unexpectedly") from exc
         finally:
-            self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments=arguments, policy_decision=decision.action.value, confirmation_required=confirmation_required, confirmation_result=confirmation_result, execution_result=execution_state, provider=provider, duration=time.perf_counter() - started, **navigation_audit)
+            self.audit_logger.record(request_id=action_id, tool_name=name, risk_level=decision.risk_level.value, arguments="[REDACTED]", policy_decision=decision.action.value, confirmation_required=confirmation_required, confirmation_result=confirmation_result, execution_result=execution_state, provider=provider, duration=time.perf_counter() - started, **navigation_audit)
 
-    @staticmethod
-    def _safe_filesystem_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-        return {key: value for key, value in arguments.items() if key != "content"}
 
 
 class WeatherInput(BaseModel):
@@ -381,7 +454,7 @@ class CalculatorTool(Tool):
     """Evaluate a deliberately restricted arithmetic expression."""
 
     name = "calculator"
-    description = "Evaluate a basic arithmetic expression safely."
+    description = "Evaluate an arithmetic expression."
     input_model = CalculatorInput
     risk_level = RiskLevel.SAFE
 
@@ -438,7 +511,7 @@ class SystemInfoTool(Tool):
     """Return non-sensitive local runtime information."""
 
     name = "system_info"
-    description = "Get basic non-sensitive operating system and runtime information."
+    description = "Get operating system and runtime information."
     input_model = EmptyInput
     risk_level = RiskLevel.SAFE
 

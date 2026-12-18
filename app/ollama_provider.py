@@ -5,17 +5,22 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import uuid
 from typing import Any
 
 import httpx
 
 from app.browser_observation import browser_summary_input
+from app.llm import TOOL_USE_INSTRUCTION
+from app import metrics
+from app import llm_attempt_cap as cap
 from app.complexity import TaskComplexityRouter
 from app.config import Settings
 from app.errors import InvalidProviderResponseError, LLMProviderError
 from app.llm import ConversationMessage, LLMProvider, LLMResponse, ProviderTurn, ToolCall, ToolDefinition
 from app.model_router import ModelRouter
+from app.request_shape import chat_shape
 from app.research_budget import ResearchLimitReached, active_research, research_timeout
 
 
@@ -88,6 +93,7 @@ class OllamaProvider(LLMProvider):
             raise LLMProviderError("Ollama tool continuation context is unavailable")
         turn = turn or ProviderTurn()
         selected_model = turn.model or decision.model
+        turn.request_model = selected_model
         tools = tools if tools is not None else turn.tools
         if images and selected_model != self._vision_model:
             raise LLMProviderError("Selected Ollama model does not support image input")
@@ -103,7 +109,7 @@ class OllamaProvider(LLMProvider):
             if system_instruction is not None and messages[0]["role"] == "system":
                 messages[0] = {"role": "system", "content": system_instruction}
         else:
-            messages = [{"role": "system", "content": system_instruction or self._SYSTEM_INSTRUCTION}]
+            messages = [{"role": "system", "content": system_instruction or (self._SYSTEM_INSTRUCTION + ' ' + TOOL_USE_INSTRUCTION)}]
             for item in conversation or []:
                 if item.role in {"user", "assistant"}:
                     messages.append({"role": item.role, "content": item.content})
@@ -134,18 +140,27 @@ class OllamaProvider(LLMProvider):
             ]
         try:
             if self._active_model and self._active_model != selected_model:
-                unload = self._client.post(
-                    f"{self._base_url}/api/generate",
-                    json={"model": self._active_model, "keep_alive": 0},
-                    timeout=research_timeout(self._timeout),
-                )
+                unload_started = time.perf_counter()
+                try:
+                    unload = self._client.post(
+                        f"{self._base_url}/api/generate",
+                        json={"model": self._active_model, "keep_alive": 0},
+                        timeout=research_timeout(self._timeout),
+                    )
+                finally:
+                    try:
+                        ctx = metrics.task.get()
+                        metrics.write({"type": "management", "ts": metrics.now(), "task_id": ctx["id"] if ctx else None,
+                                       "provider": "ollama", "model": self._active_model, "operation": "unload", "duration_ms": round((time.perf_counter()-unload_started)*1000, 2)})
+                    except Exception:
+                        metrics.count_error()
                 unload.raise_for_status()
                 self._active_model = None
-            response = self._client.post(
+            response = metrics.invoke("ollama", selected_model, payload, lambda: cap.perform(lambda: self._client.post(
                 f"{self._base_url}/api/chat",
                 json=payload,
                 timeout=research_timeout(self._timeout),
-            )
+            ), uses_hook=False), max_retries=0, timeout=self._timeout)
             try:
                 response.raise_for_status()
             except Exception as exc:
@@ -157,11 +172,13 @@ class OllamaProvider(LLMProvider):
                 payload["model"] = fallback_model
                 payload.pop("think", None)
                 selected_model = fallback_model
-                response = self._client.post(
+                if callable(getattr(turn, "record_request_retry", None)):
+                    turn.record_request_retry(fallback_model)
+                response = metrics.invoke("ollama", selected_model, payload, lambda: cap.perform(lambda: self._client.post(
                     f"{self._base_url}/api/chat",
                     json=payload,
                     timeout=research_timeout(self._timeout),
-                )
+                ), uses_hook=False), max_retries=0, timeout=self._timeout)
             response.raise_for_status()
             try:
                 data = response.json()
@@ -184,7 +201,9 @@ class OllamaProvider(LLMProvider):
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status == 404:
                 raise LLMProviderError(f"Requested Ollama model is unavailable: {selected_model}", model=selected_model) from exc
-            raise LLMProviderError("Ollama request failed", model=selected_model) from exc
+            error = LLMProviderError("Ollama request failed", model=selected_model)
+            error.request_shape = chat_shape(payload["messages"], payload.get("tools"))
+            raise error from exc
 
         message = data.get("message") if isinstance(data, dict) else None
         if not isinstance(message, dict):

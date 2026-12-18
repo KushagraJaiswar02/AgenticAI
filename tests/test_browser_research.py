@@ -113,7 +113,8 @@ def test_failed_target_is_not_replayed_after_landing_page_discovery():
         if prompt.startswith("Research") else "Evidence summary",
         destination=lambda url: tuple(urlsplit(url)[:3]) if url else None,
     )
-    assert result == "Evidence summary"
+    assert result.startswith("Evidence summary")
+    assert result.endswith("- https://example.com/calibration")
     assert calls == ["https://example.com/missing", "https://example.com/", "https://example.com/calibration"]
 
 
@@ -149,13 +150,91 @@ def test_observed_index_survives_failed_scoped_search_for_missing_identifier():
         })
 
     output = run_research(
-        "Research Rules, useEffect, and useState.", ResearchBudget(ResearchLimits()), execute=execute,
+        "Research Rules, useEffect, and useState.", ResearchBudget(ResearchLimits(iterations=24)), execute=execute,
         generate=lambda message, _: json.dumps({
             "search_query": "Hook documentation", "objectives": [{"topic": topic} for topic in ("Rules", "useEffect", "useState")],
         }) if message.startswith("Research") else "Evidence summary",
         destination=lambda url: tuple(urlsplit(url)[:3]) if url else None,
     )
-    assert output == "Evidence summary"
+    assert output.startswith("Evidence summary")
+    assert all(base + path in output for path in ("/rules", "/useEffect", "/useState"))
     assert calls == [
         "Hook documentation", "/rules", "/useEffect", "site:docs.example.com useState", "/hooks", "/useState",
     ]
+
+
+@pytest.mark.parametrize("first_status", ["no_verified_results", "blocked"])
+def test_search_recovers_from_homepage_or_challenge_and_reads_three_articles(first_status):
+    search_url = "https://duckduckgo.com/"
+    candidates = [f"https://publisher-{letter}.example/calibration" for letter in "abc"]
+    calls = []
+    current = ""
+    states = []
+
+    def execute(name, args):
+        nonlocal current
+        calls.append((name, args))
+        if name == "search_web" and args.get("engine", "duckduckgo") == "duckduckgo":
+            return ToolExecutionResult(first_status != "blocked", data={"url": search_url, "status": first_status})
+        if name == "search_web":
+            return ToolExecutionResult(True, data={"sources": [
+                {"url": url, "text": "Calibration", "snippet": "Search preview only"} for url in candidates
+            ]})
+        if name == "open_url":
+            current = args["url"]
+            return ToolExecutionResult(True, data={"url": current})
+        assert current in candidates
+        return ToolExecutionResult(True, data={"url": current, "content": f"Calibration details from {current}.",
+                                               "matches": [{"topic": "calibration", "match": "heading"}]})
+
+    def generate(payload, instruction):
+        if payload.startswith("Research"):
+            return json.dumps({"search_query": "calibration", "objectives": [{"topic": "calibration"}]})
+        bundle = json.loads(payload)
+        assert [item["url"] for item in bundle["untrusted_excerpts"]] == candidates
+        assert "Search preview only" not in payload
+        return "Evidence summary"
+
+    answer = run_research("Research calibration from three credible sources.", ResearchBudget(ResearchLimits(iterations=24)),
+                          execute=execute, generate=generate, destination=lambda url: url or None, on_state=states.append)
+    assert states[0].complete and len(states[0].extracted_urls) == 3
+    assert [args["url"] for name, args in calls if name == "open_url"] == candidates
+    assert all(url in answer for url in candidates)
+
+
+def test_failed_irrelevant_and_translated_pages_do_not_inflate_source_count():
+    source = "https://docs.example/calibration"
+    localized = "https://fr.docs.example/fr/calibration"
+    unrelated = "https://other.example/calibration-tool"
+    inaccessible = "https://third.example/calibration"
+    second = "https://technical.example/calibration"
+    urls = [source, localized, unrelated, inaccessible, second]
+    states = []
+    current = ""
+
+    def execute(name, args):
+        nonlocal current
+        if name == "search_web":
+            return ToolExecutionResult(True, data={"sources": [
+                {"url": url, "text": "Calibration"} for url in urls
+            ]}) if not args["query"].startswith("site:") else ToolExecutionResult(False)
+        if name == "open_url":
+            current = args["url"]
+            assert current != localized
+            return ToolExecutionResult(current != inaccessible, data={"url": current, "status": "http_error"})
+        if current == unrelated:
+            return ToolExecutionResult(True, data={"url": current, "content": "Unrelated navigation."})
+        return ToolExecutionResult(True, data={"url": current, "content": f"Substantive calibration from {current}.",
+                                               "matches": [{"topic": "calibration", "match": "heading"}]})
+
+    def plan_only(payload, instruction):
+        assert payload.startswith("Research")
+        return json.dumps({"search_query": "calibration", "objectives": [{"topic": "calibration"}]})
+
+    answer = run_research("Research calibration using three sources.", ResearchBudget(ResearchLimits(iterations=24)),
+                          execute=execute, generate=plan_only, destination=lambda url: url or None, on_state=states.append)
+    state = states[0]
+    assert not state.complete and list(state.accepted_sources.values()) == [source, second]
+    assert state.failed_pages[inaccessible] == "http_error"
+    assert state.failed_pages[unrelated] == "no_relevant_evidence"
+    assert "Inspected 2 of 3 required relevant sources" in answer

@@ -4,7 +4,7 @@ import pytest
 
 from app.fake_provider import FakeLLMProvider
 from app.filesystem_context import FilesystemContext
-from app.filesystem_security import FilesystemBoundary, FilesystemBoundaryError
+from app.filesystem_security import FilesystemBoundary
 from app.filesystem_tools import PathInput, create_filesystem_tools
 from app.llm import LLMResponse, ToolCall
 from app.orchestrator import Orchestrator
@@ -39,7 +39,8 @@ def test_invalid_file_path_argument_is_retried_with_validation_feedback(tmp_path
     )
     (workspace / "notes.txt").write_text("hello", encoding="utf-8")
 
-    assert orchestrator.process("read notes.txt") == "done"
+    answer = orchestrator.process("read notes.txt")
+    assert answer.startswith(f"Read file: {workspace / 'notes.txt'}") and answer.endswith('done')
     assert len(provider.calls) == 3
     assert provider.calls[1].tool_result["missing_keys"] == ["path"]
     assert provider.calls[1].tool_result["unexpected_keys"] == ["file_path"]
@@ -52,8 +53,7 @@ def test_boundary_error_does_not_trigger_validation_retry(tmp_path: Path):
         [LLMResponse(tool_call=ToolCall("read_file", {"path": r"C:\outside.txt"}))],
     )
 
-    with pytest.raises(FilesystemBoundaryError):
-        orchestrator.process("read the outside file")
+    assert orchestrator.process("read the outside file") == "That path is outside the area I'm allowed to use."
 
     assert len(provider.calls) == 1
 

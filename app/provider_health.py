@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 
+from app import metrics
 from app.config import load_settings
 from app.provider_manager import create_provider_manager
 
@@ -18,7 +19,11 @@ def main() -> int:
     for name, provider in providers:
         started = time.perf_counter()
         try:
-            provider.generate("Reply with the single word: ok")
+            token = metrics.purpose.set("health_check")
+            try:
+                provider.generate("Reply with the single word: ok")
+            finally:
+                metrics.purpose.reset(token)
             print(f"{name:<12} OK {int((time.perf_counter() - started) * 1000)}ms")
         except Exception as exc:
             failures += 1

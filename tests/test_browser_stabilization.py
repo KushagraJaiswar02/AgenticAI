@@ -106,11 +106,11 @@ def test_browser_data_and_echoed_secrets_are_omitted_from_logs_and_history(caplo
     with caplog.at_level(logging.INFO, logger="jarvis.audit"):
         Orchestrator(provider, registry, state=state).process("Navigate to " + url)
     assert "private-token" not in str(provider.calls[-1].tool_result["url"])
-    for surface in (caplog.text, str(registry.audit_logger.records), str(state.recent_messages()), str(state.history)):
+    for surface in (caplog.text, str(registry.audit_logger.records), str(state.recent_messages())):
         assert "private-token" not in surface
         assert "private-page-title" not in surface
     assert registry.audit_logger.records[-1]["execution_result"] == "completed"
-    assert "navigated" in str(state.recent_messages())
+    assert "omitted from history" in str(state.recent_messages())
 
 
 def test_search_query_is_not_retained_in_audit_or_conversation():
@@ -188,6 +188,7 @@ def test_cli_finally_closes_browser(monkeypatch, exits_with_error):
     monkeypatch.setattr(main, "configure_logging", Mock())
     for name in ("Database", "create_llm_provider", "FilesystemBoundary", "Orchestrator", "ToolRegistry"):
         monkeypatch.setattr(main, name, Mock())
+    main.FilesystemBoundary.return_value.roots = ()
     monkeypatch.setattr(main, "FilesystemContext", Mock())
     monkeypatch.setattr(main, "BrowserContext", lambda: browser)
     monkeypatch.setattr(main, "create_filesystem_tools", lambda *_: [])
@@ -265,6 +266,39 @@ def test_navigation_grant_allows_https_upgrade_without_downgrade_or_port_change(
     assert [call.args[0] for call in session.send.call_args_list[-4:]] == [
         "Fetch.continueRequest", "Fetch.continueRequest", "Fetch.failRequest", "Fetch.failRequest",
     ]
+
+
+@pytest.mark.parametrize('scenario, expected', [
+    ('repeat', 'Fetch.continueRequest'), ('headers', 'Fetch.continueRequest'),
+    ('different_url', 'Fetch.failRequest'), ('different_network', 'Fetch.failRequest'),
+    ('committed', 'Fetch.failRequest'), ('failed', 'Fetch.failRequest'),
+    ('third', 'Fetch.failRequest'),
+])
+def test_navigation_repeat_is_bounded(scenario, expected):
+    context, page = Mock(), Mock()
+    page.url = 'about:blank'
+    session = context.new_cdp_session.return_value
+    session.send.return_value = {'frameTree': {'frame': {'id': 'controlled'}}}
+    guard = BrowserNavigation(context, page)
+    guard.begin('https://example.com/first', None)
+    def event(call_id, network='network-1', url='https://example.com/first', headers=None):
+        return {'requestId': call_id, 'networkId': network, 'frameId': 'controlled',
+                'resourceType': 'Document', 'request': {'url': url, 'method': 'GET', 'headers': headers or {}}}
+    guard._authorize_document(event('first'))
+    assert session.send.call_args.args[0] == 'Fetch.continueRequest'
+    if scenario == 'committed':
+        guard._navigation_committed({'frame': {'id': 'controlled'}})
+        page.url = 'https://example.com/first'
+    elif scenario == 'failed':
+        guard.end(succeeded=False)
+    elif scenario == 'third':
+        guard._authorize_document(event('second'))
+        assert session.send.call_args.args[0] == 'Fetch.continueRequest'
+    candidate = event('repeat', network='network-2' if scenario == 'different_network' else 'network-1',
+                      url='https://example.com/other' if scenario == 'different_url' else 'https://example.com/first',
+                      headers={'sec-ch-ua-arch': 'x86'} if scenario == 'headers' else None)
+    guard._authorize_document(candidate)
+    assert session.send.call_args.args[0] == expected
 
 
 @pytest.mark.parametrize("first, second, same", [

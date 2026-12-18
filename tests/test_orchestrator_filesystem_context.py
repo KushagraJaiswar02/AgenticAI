@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 
 import pytest
 
@@ -23,6 +24,48 @@ def setup_orchestrator(tmp_path: Path, responses: list[LLMResponse]):
 
 def text_response(text: str = "done") -> LLMResponse:
     return LLMResponse(text=text)
+
+
+def test_switch_then_design_uses_selected_project_and_keeps_both_results(tmp_path):
+    orchestrator, provider, context = setup_orchestrator(tmp_path, [text_response(
+        "Use an outbox in MongoDB, a worker with bounded retries, and deduplicated notification deliveries."
+    )])
+    target = context.workspace_root / "compshop"
+    (target / "server" / "src").mkdir(parents=True)
+    (context.workspace_root / "README.md").write_text("Unrelated workspace project.", encoding="utf-8")
+    (target / "package.json").write_text('{"dependencies":{"react":"1"}}', encoding="utf-8")
+    (target / "server" / "package.json").write_text('{"dependencies":{"mongoose":"1"}}', encoding="utf-8")
+    (target / "server" / "src" / "app.ts").write_text("export const app = createApp();", encoding="utf-8")
+    (target / ".env").write_text("PAYMENT_SECRET=do-not-read", encoding="utf-8")
+    answer = orchestrator.process("change path to compshop and Design a reliable notification system for my application.")
+    assert context.current_directory == target
+    assert "Changed directory" in answer and "Use an outbox" in answer
+    assert len(provider.calls) == 1 and provider.calls[0].tools == [] and not provider.calls[0].conversation
+    evidence = json.loads(provider.calls[0].prompt)["project_observations"]["untrusted_file_excerpts"]
+    assert "mongoose" in evidence["server/package.json"] and "server/src/app.ts" in evidence
+    assert ".env" not in evidence and "Unrelated workspace" not in json.dumps(evidence)
+    tools = [entry["tool_name"] for entry in orchestrator._tool_registry.audit_logger.records]
+    assert tools[0] == "change_directory" and "list_directory" in tools and "read_file" in tools
+
+
+def test_switch_then_design_does_not_inspect_old_directory_if_switch_fails(tmp_path):
+    orchestrator, provider, context = setup_orchestrator(tmp_path, [])
+    answer = orchestrator.process('cd "missing project" then design a notification system.')
+    assert context.current_directory == context.workspace_root
+    assert "couldn't change directory" in answer and "didn't start" in answer
+    assert not provider.calls
+    assert not any(entry["tool_name"] in {"list_directory", "read_file"} for entry in orchestrator._tool_registry.audit_logger.records)
+
+
+def test_switch_then_design_reports_successful_switch_when_provider_fails(tmp_path):
+    orchestrator, provider, context = setup_orchestrator(tmp_path, [])
+    target = context.workspace_root / "research and design"
+    target.mkdir()
+    (target / "README.md").write_text("A local notification application.", encoding="utf-8")
+    answer = orchestrator.process('switch to "research and design" and then design a notification system.')
+    assert context.current_directory == target
+    assert "Changed directory" in answer and "couldn't finish" in answer
+    assert len(provider.calls) == 1
 
 
 def test_multiturn_create_write_read_rename_write_read(tmp_path: Path):
@@ -78,7 +121,7 @@ def test_missing_context_asks_for_target(tmp_path: Path):
         [LLMResponse(tool_call=ToolCall("write_file", {"path": "x", "content": "wrong"}))],
     )
     result = orchestrator.process('write "x" to it')
-    assert "Which filesystem object do you mean" in result
+    assert result == "Which filename should I write to?"
 
 
 def test_missing_context_rename_asks_instead_of_selecting_directory(tmp_path: Path):
@@ -103,7 +146,7 @@ def test_contextual_delete_uses_current_file(tmp_path: Path):
     orchestrator.process("create green.txt")
     orchestrator.process("delete it")
     assert "green.txt" in orchestrator._state.pending_confirmation.request.prompt
-    orchestrator.process("y")
+    orchestrator.process("CONFIRM DELETE")
     assert not (context.current_workspace / "green.txt").exists()
 
 
@@ -188,7 +231,7 @@ def test_two_turn_create_then_write_receives_prior_history_and_uses_context(tmp_
     assert second_turn.conversation[0].content == "create a file named green lanterns.txt in the workspace"
     assert "TOOL_CALL create_file" in second_turn.conversation[1].content
     assert "TOOL_RESULT create_file" in second_turn.conversation[2].content
-    assert second_turn.conversation[3].content == "done"
+    assert second_turn.conversation[3].content == f"Created {target} (0 bytes written)."
     assert context.last_created_path == target
 
 
@@ -196,12 +239,12 @@ def test_history_is_bounded_and_session_state_isolated():
     first = ConversationState()
     for index in range(60):
         first.record_turn(f"user {index}", f"assistant {index}")
-    assert len(first.history) == 50
+    assert len(first.message_history) == 20
     assert [message.content for message in first.recent_messages()] == [
         value for index in range(50, 60) for value in (f"user {index}", f"assistant {index}")
     ]
     second = ConversationState()
-    assert second.history == []
+    assert second.message_history == []
     assert second.recent_messages() == []
 
 
@@ -227,7 +270,7 @@ def test_golden_create_write_read_returns_actual_content(tmp_path: Path):
 
     target = workspace / "green.txt"
     assert target.read_text(encoding="utf-8") == "hello"
-    assert final == "hello"
+    assert final.startswith(f"Read file: {target}") and final.endswith("hello")
     assert provider.calls[5].tool_result["path"] == str(target)
     assert provider.calls[5].tool_result["content"] == "hello"
 
